@@ -229,7 +229,7 @@ router.post('/e-invoice/generate', authMiddleware, async (req: AuthRequest, res)
                 unit: 'NOS',
                 unitPrice: item.unitPrice || 0,
                 totalAmount: (item.quantity || 1) * (item.unitPrice || 0),
-                taxRate: item.taxRate || 0,
+                taxRate: Number(item.gstRate ?? item.taxRate ?? (Number(invoice.subtotal) ? Math.round((taxAmount / Number(invoice.subtotal)) * 100) : 0)),
                 cgstAmount: isInter ? 0 : ((item.quantity || 1) * (item.unitPrice || 0) * ((item.taxRate || 0) / 100)) / 2,
                 sgstAmount: isInter ? 0 : ((item.quantity || 1) * (item.unitPrice || 0) * ((item.taxRate || 0) / 100)) / 2,
                 igstAmount: isInter ? (item.quantity || 1) * (item.unitPrice || 0) * ((item.taxRate || 0) / 100) : 0,
@@ -431,7 +431,7 @@ router.get('/gstr1/export', authMiddleware, async (req: AuthRequest, res) => {
             where: {
                 userId: req.userId,
                 issueDate: { gte: startDate, lte: endDate },
-                status: { in: ['sent', 'paid', 'overdue'] },
+                status: { in: ['sent', 'pending', 'paid', 'partially_paid', 'overdue'] },
             },
             include: { client: true },
         });

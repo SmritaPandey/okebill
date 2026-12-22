@@ -54,6 +54,16 @@ router.put('/', async (req: AuthRequest, res) => {
             });
         }
 
+        // Keep the account's own GST and company details in step with the
+        // settings, because e-invoices and GST returns read them from there.
+        const userUpdate: Record<string, string> = {};
+        if (typeof general.companyName === 'string' && general.companyName.trim()) userUpdate.companyName = general.companyName.trim();
+        if (branding && typeof branding.gstin === 'string') userUpdate.gstin = branding.gstin.trim().toUpperCase();
+        if (branding && typeof branding.pan === 'string') userUpdate.panNumber = branding.pan.trim().toUpperCase();
+        if (Object.keys(userUpdate).length > 0) {
+            await prisma.user.update({ where: { id: req.userId! }, data: userUpdate });
+        }
+
         // Return merged settings
         const settings = await prisma.userSettings.findMany({ where: { userId: req.userId } });
         const merged: any = { userId: req.userId };
@@ -62,6 +72,24 @@ router.put('/', async (req: AuthRequest, res) => {
             else if (s.category === 'branding') merged.branding = s.settings;
         }
         res.json(merged);
+    } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+
+// PUT /settings/profile — tax and bank details stored on the account itself
+router.put('/profile', async (req: AuthRequest, res) => {
+    try {
+        const allowed = ['panNumber', 'gstin', 'bankAccountNo', 'bankIfsc', 'bankName', 'bankBranch'] as const;
+        const data: Record<string, string> = {};
+        for (const k of allowed) {
+            const v = req.body?.[k];
+            if (typeof v === 'string') data[k] = ['panNumber', 'gstin', 'bankIfsc'].includes(k) ? v.trim().toUpperCase() : v.trim();
+        }
+        const user = await prisma.user.update({
+            where: { id: req.userId! },
+            data,
+            select: { panNumber: true, gstin: true, bankName: true, bankBranch: true, bankIfsc: true },
+        });
+        res.json(user);
     } catch (err: any) { res.status(500).json({ message: err.message }); }
 });
 

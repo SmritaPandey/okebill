@@ -926,6 +926,15 @@ export const gstApi = {
 
     cancelEWayBill: (ewbNo: string, data: { reason: string }) =>
         apiCall<any>(`/gst/eway-bill/${ewbNo}/cancel`, { method: 'POST', body: JSON.stringify(data) }),
+
+    exportGstr1: (month: number, year: number) =>
+        apiCall<any>(`/gst/gstr1/export?month=${month}&year=${year}`),
+
+    exportGstr3b: (month: number, year: number) =>
+        apiCall<any>(`/gst/gstr3b/export?month=${month}&year=${year}`),
+
+    generateEInvoice: (invoiceId: number | string) =>
+        apiCall<any>('/gst/e-invoice/generate', { method: 'POST', body: JSON.stringify({ invoiceId: Number(invoiceId) }) }),
 };
 
 export default backend;
