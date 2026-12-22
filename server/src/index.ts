@@ -40,6 +40,13 @@ import { startRecurringScheduler } from './services/recurring';
 const app = express();
 const PORT = process.env.PORT || 4000;
 
+// Behind a reverse proxy (Caddy on AWS), trust its X-Forwarded-For so rate
+// limits count each visitor, not the proxy. TRUST_PROXY is the number of hops.
+if (process.env.TRUST_PROXY) {
+    const hops = Number(process.env.TRUST_PROXY);
+    app.set('trust proxy', Number.isFinite(hops) ? hops : process.env.TRUST_PROXY);
+}
+
 // ─── Middleware ─────────────────────────────────────────────
 const allowedOrigins = process.env.CORS_ORIGIN
     ? process.env.CORS_ORIGIN.split(',').map(o => o.trim())

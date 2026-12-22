@@ -1,4 +1,11 @@
--- CreateTable
+-- Dated before the init migration by mistake. On a database that already has
+-- the users table (where this ran long ago) it behaves as before; on a fresh
+-- database it skips itself, and 20261222100000_catch_up_schema creates these
+-- tables after init instead.
+DO $guard$
+BEGIN
+IF to_regclass('public.users') IS NOT NULL AND to_regclass('public.expenses') IS NULL THEN
+    EXECUTE $sql$-- CreateTable
 CREATE TABLE "expenses" (
     "id" SERIAL NOT NULL,
     "user_id" INTEGER NOT NULL,
@@ -16,9 +23,8 @@ CREATE TABLE "expenses" (
     "updated_at" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "expenses_pkey" PRIMARY KEY ("id")
-);
-
--- CreateTable
+)$sql$;
+    EXECUTE $sql$-- CreateTable
 CREATE TABLE "credit_notes" (
     "id" SERIAL NOT NULL,
     "user_id" INTEGER NOT NULL,
@@ -38,13 +44,13 @@ CREATE TABLE "credit_notes" (
     "updated_at" TIMESTAMP(3) NOT NULL,
 
     CONSTRAINT "credit_notes_pkey" PRIMARY KEY ("id")
-);
-
--- CreateIndex
-CREATE UNIQUE INDEX "credit_notes_user_id_credit_note_number_key" ON "credit_notes"("user_id", "credit_note_number");
-
--- AddForeignKey
-ALTER TABLE "expenses" ADD CONSTRAINT "expenses_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE;
-
--- AddForeignKey
-ALTER TABLE "credit_notes" ADD CONSTRAINT "credit_notes_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+)$sql$;
+    EXECUTE $sql$-- CreateIndex
+CREATE UNIQUE INDEX "credit_notes_user_id_credit_note_number_key" ON "credit_notes"("user_id", "credit_note_number")$sql$;
+    EXECUTE $sql$-- AddForeignKey
+ALTER TABLE "expenses" ADD CONSTRAINT "expenses_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE$sql$;
+    EXECUTE $sql$-- AddForeignKey
+ALTER TABLE "credit_notes" ADD CONSTRAINT "credit_notes_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE$sql$;
+END IF;
+END
+$guard$;
