@@ -47,4 +47,23 @@ router.post('/outlets', async (req: AuthRequest, res) => {
     }
 });
 
+// PUT /tenants/outlets/:id: rename a branch or switch it off
+router.put('/outlets/:id', async (req: AuthRequest, res) => {
+    try {
+        const data: any = {};
+        if (typeof req.body?.name === 'string' && req.body.name.trim()) data.name = req.body.name.trim();
+        if (['store', 'warehouse', 'godown', 'office'].includes(req.body?.type)) data.type = req.body.type;
+        if (['active', 'inactive'].includes(req.body?.status)) data.status = req.body.status;
+        if (req.body?.address && typeof req.body.address === 'object') data.address = req.body.address;
+        if (data.status === 'inactive' && req.defaultOutletId === Number(req.params.id)) {
+            res.status(400).json({ message: "Your main branch can't be switched off" }); return;
+        }
+        const r = await prisma.outlet.updateMany({ where: { id: Number(req.params.id), tenantId: req.tenantId }, data });
+        if (r.count === 0) { res.status(404).json({ message: 'Branch not found' }); return; }
+        res.json(await prisma.outlet.findUnique({ where: { id: Number(req.params.id) } }));
+    } catch (err: any) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
 export default router;

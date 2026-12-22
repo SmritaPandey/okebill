@@ -16,6 +16,7 @@ import { settingsApi, authApi } from '@/lib/api-client';
 import { useNavigate } from 'react-router-dom';
 import SignaturePad from '@/components/common/SignaturePad';
 import { DeveloperSettings } from '@/components/settings/DeveloperSettings';
+import { BranchesSettings } from '@/components/settings/BranchesSettings';
 
 const SettingsPage = () => {
   const { user, profile, signOut, refreshProfile } = useAuth();
@@ -244,12 +245,13 @@ const SettingsPage = () => {
 
       <div className="mt-6">
         <Tabs defaultValue="profile" className="w-full">
-          <TabsList className="grid w-full max-w-4xl grid-cols-7">
+          <TabsList className="grid w-full max-w-5xl grid-cols-8">
             <TabsTrigger value="profile">Profile</TabsTrigger>
             <TabsTrigger value="company">Company</TabsTrigger>
             <TabsTrigger value="invoice">Invoice</TabsTrigger>
             <TabsTrigger value="return-policy">Return Policy</TabsTrigger>
             <TabsTrigger value="notifications">Notifications</TabsTrigger>
+            <TabsTrigger value="branches">Branches</TabsTrigger>
             <TabsTrigger value="developers">Developers</TabsTrigger>
             <TabsTrigger value="account" className="text-emerald-600 data-[state=active]:text-emerald-700">Account</TabsTrigger>
           </TabsList>
@@ -707,6 +709,10 @@ const SettingsPage = () => {
 
           {/* ─── Account / Danger Zone Tab ─── */}
           {/* Change Password Card */}
+          <TabsContent value="branches">
+            <BranchesSettings />
+          </TabsContent>
+
           <TabsContent value="developers">
             <DeveloperSettings />
           </TabsContent>

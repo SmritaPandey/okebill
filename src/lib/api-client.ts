@@ -608,7 +608,14 @@ export interface Tenant {
     updatedAt: string;
 }
 
+export interface Branch { id: number; name: string; code: string; type: string; status: string }
+
 export const tenantsApi = {
+    me: () => apiCall<Tenant & { outlets: Branch[]; defaultOutletId: number }>('/tenants/me'),
+    addBranch: (data: { name: string; code: string; type?: string }) =>
+        apiCall<Branch>('/tenants/outlets', { method: 'POST', body: JSON.stringify(data) }),
+    updateBranch: (id: number, data: Partial<Pick<Branch, 'name' | 'type' | 'status'>>) =>
+        apiCall<Branch>(`/tenants/outlets/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
     get: (id: number) => apiCall<Tenant>(`/tenants/${id}`),
     create: (data: Partial<Tenant>) => apiCall<Tenant>('/tenants', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: number, data: Partial<Tenant>) => apiCall<Tenant>(`/tenants/${id}`, { method: 'PUT', body: JSON.stringify(data) }),

@@ -3,6 +3,9 @@ import MainLayout from '@/components/layout/MainLayout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
+import { useQuery } from '@tanstack/react-query';
+import { productsApi } from '@/lib/api-client';
+import { useBranches } from '@/hooks/useBranches';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   ArrowRightLeft, Plus, Search, Truck, Package,
@@ -45,11 +48,15 @@ const StockTransfersPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
 
-  const [form, setForm] = useState({
-    fromOutletName: '', toOutletName: '',
-    items: [{ productName: '', sku: '', quantity: 1, unit: 'pcs' }],
-    vehicleNumber: '', driverName: '', notes: '',
+  const { active: branches } = useBranches();
+  const emptyForm = { fromOutletId: '', toOutletId: '', items: [{ productId: '', quantity: 1 }], vehicleNumber: '', driverName: '', notes: '' };
+  const [form, setForm] = useState<{ fromOutletId: string; toOutletId: string; items: { productId: string; quantity: number }[]; vehicleNumber: string; driverName: string; notes: string }>(emptyForm);
+  const productsQuery = useQuery({
+    queryKey: ['transfer-products'],
+    queryFn: () => productsApi.list({ tenantId: 0, limit: 500 }),
+    enabled: showCreate,
   });
+  const products = productsQuery.data?.products || [];
 
   const fetchTransfers = async () => {
     try {
@@ -63,24 +70,27 @@ const StockTransfersPage: React.FC = () => {
   useEffect(() => { fetchTransfers(); }, []);
 
   const handleCreate = async () => {
-    if (!form.fromOutletName || !form.toOutletName) {
-      toast.error('Source and destination are required'); return;
+    if (!form.fromOutletId || !form.toOutletId) {
+      toast.error('Choose where the stock comes from and where it goes'); return;
     }
-    const items = form.items.filter(i => i.productName).map(i => ({
-      productName: i.productName, sku: i.sku, quantity: Number(i.quantity), unit: i.unit,
-    }));
+    if (form.fromOutletId === form.toOutletId) {
+      toast.error('Choose two different branches'); return;
+    }
+    const items = form.items.filter(i => i.productId && Number(i.quantity) > 0).map(i => ({ productId: Number(i.productId), quantity: Number(i.quantity) }));
+    if (items.length === 0) { toast.error('Add at least one product'); return; }
 
     try {
       const res = await fetch(`${API}/stock-transfers`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
-          ...form, fromOutletId: 0, toOutletId: 0, items,
+          fromOutletId: Number(form.fromOutletId), toOutletId: Number(form.toOutletId), items,
+          vehicleNumber: form.vehicleNumber, driverName: form.driverName, notes: form.notes,
         }),
       });
       if (res.ok) {
         toast.success('Stock transfer created');
         setShowCreate(false);
-        setForm({ fromOutletName: '', toOutletName: '', items: [{ productName: '', sku: '', quantity: 1, unit: 'pcs' }], vehicleNumber: '', driverName: '', notes: '' });
+        setForm(emptyForm);
         fetchTransfers();
       } else {
         const err = await res.json();
@@ -96,6 +106,7 @@ const StockTransfersPage: React.FC = () => {
         body: JSON.stringify({ status, receivedBy: 'Current User' }),
       });
       if (res.ok) { toast.success(`Status updated to ${status.replace('_', ' ')}`); fetchTransfers(); }
+      else { const err = await res.json().catch(() => ({})); toast.error(err.message || 'Could not update the transfer'); }
     } catch { toast.error('Network error'); }
   };
 
@@ -138,25 +149,35 @@ const StockTransfersPage: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-zinc-500 mb-1">From (Source) *</label>
-                <Input value={form.fromOutletName} onChange={e => setForm({ ...form, fromOutletName: e.target.value })} placeholder="Main Warehouse" className="rounded-xl" />
+                <select aria-label="From branch" value={form.fromOutletId} onChange={e => setForm({ ...form, fromOutletId: e.target.value })} className="w-full h-10 rounded-xl border border-zinc-200 px-3 text-sm bg-white">
+                  <option value="">Choose a branch</option>
+                  {branches.map(b => <option key={b.id} value={String(b.id)}>{b.name}</option>)}
+                </select>
               </div>
               <div>
                 <label className="block text-xs font-medium text-zinc-500 mb-1">To (Destination) *</label>
-                <Input value={form.toOutletName} onChange={e => setForm({ ...form, toOutletName: e.target.value })} placeholder="Shop #2" className="rounded-xl" />
+                <select aria-label="To branch" value={form.toOutletId} onChange={e => setForm({ ...form, toOutletId: e.target.value })} className="w-full h-10 rounded-xl border border-zinc-200 px-3 text-sm bg-white">
+                  <option value="">Choose a branch</option>
+                  {branches.filter(b => String(b.id) !== form.fromOutletId).map(b => <option key={b.id} value={String(b.id)}>{b.name}</option>)}
+                </select>
               </div>
             </div>
+            {branches.length < 2 && (
+              <p className="text-xs text-amber-700">Add a second branch in Settings, Branches, to move stock between them.</p>
+            )}
 
             <div>
               <label className="block text-xs font-medium text-zinc-500 mb-2">Items to Transfer</label>
               {form.items.map((item, idx) => (
                 <div key={idx} className="grid grid-cols-4 gap-2 mb-2">
-                  <Input value={item.productName} onChange={e => { const items = [...form.items]; items[idx].productName = e.target.value; setForm({ ...form, items }); }} placeholder="Product Name" className="rounded-xl" />
-                  <Input value={item.sku} onChange={e => { const items = [...form.items]; items[idx].sku = e.target.value; setForm({ ...form, items }); }} placeholder="SKU" className="rounded-xl" />
-                  <Input type="number" value={item.quantity} onChange={e => { const items = [...form.items]; items[idx].quantity = Number(e.target.value); setForm({ ...form, items }); }} placeholder="Qty" className="rounded-xl" />
-                  <Input value={item.unit} onChange={e => { const items = [...form.items]; items[idx].unit = e.target.value; setForm({ ...form, items }); }} placeholder="Unit" className="rounded-xl" />
+                  <select aria-label="Product" value={item.productId} onChange={e => { const items = [...form.items]; items[idx] = { ...items[idx], productId: e.target.value }; setForm({ ...form, items }); }} className="col-span-3 h-10 rounded-xl border border-zinc-200 px-3 text-sm bg-white">
+                    <option value="">Choose a product</option>
+                    {products.map((p: any) => <option key={p.id} value={String(p.id)}>{p.name}{p.sku ? ` (${p.sku})` : ''}</option>)}
+                  </select>
+                  <Input type="number" min={1} value={item.quantity} onChange={e => { const items = [...form.items]; items[idx] = { ...items[idx], quantity: Number(e.target.value) }; setForm({ ...form, items }); }} placeholder="Qty" className="rounded-xl" aria-label="Quantity" />
                 </div>
               ))}
-              <button onClick={() => setForm({ ...form, items: [...form.items, { productName: '', sku: '', quantity: 1, unit: 'pcs' }] })} className="text-sm text-emerald-600 hover:text-emerald-700 font-medium">
+              <button onClick={() => setForm({ ...form, items: [...form.items, { productId: '', quantity: 1 }] })} className="text-sm text-emerald-600 hover:text-emerald-700 font-medium">
                 + Add Item
               </button>
             </div>
@@ -242,8 +263,8 @@ const StockTransfersPage: React.FC = () => {
                               <CheckCircle className="w-3.5 h-3.5" /> Received
                             </button>
                           )}
-                          {t.status === 'pending' && (
-                            <button onClick={() => handleStatusChange(t.id, 'cancelled')} className="px-2 py-1 bg-red-50 text-red-600 rounded-lg text-xs font-medium hover:bg-red-100">
+                          {(t.status === 'pending' || t.status === 'in_transit') && (
+                            <button aria-label="Cancel transfer" onClick={() => handleStatusChange(t.id, 'cancelled')} className="px-2 py-1 bg-red-50 text-red-600 rounded-lg text-xs font-medium hover:bg-red-100">
                               <XCircle className="w-3.5 h-3.5" />
                             </button>
                           )}
