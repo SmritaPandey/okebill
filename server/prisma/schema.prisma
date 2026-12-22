@@ -40,6 +40,8 @@ model User {
   bankName       String?   @map("bank_name")
   bankBranch     String?   @map("bank_branch")
   upiId          String?   @map("upi_id")
+  tenantId       Int?      @unique @map("tenant_id")
+  tenant         Tenant?   @relation(fields: [tenantId], references: [id], onDelete: SetNull)
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 
@@ -102,6 +104,11 @@ model Proposal {
   total     Decimal   @default(0) @db.Decimal(12, 2)
   validUntil DateTime? @map("valid_until")
   notes     String?
+  publicToken    String?   @unique @map("public_token")
+  signedAt       DateTime? @map("signed_at")
+  signerName     String?   @map("signer_name")
+  signatureImage String?   @map("signature_image") @db.Text
+  signerIp       String?   @map("signer_ip")
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
 
@@ -216,6 +223,7 @@ model Tenant {
   customers    Customer[]
   suppliers    Supplier[]
   transactions Transaction[]
+  owner        User?
 
   @@map("tenants")
 }

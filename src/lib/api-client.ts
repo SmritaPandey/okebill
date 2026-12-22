@@ -193,6 +193,21 @@ export interface Proposal {
     updatedAt: string;
 }
 
+export interface PublicProposal {
+    id: number;
+    title: string;
+    status: string;
+    items: any[];
+    total: number;
+    validUntil?: string | null;
+    notes?: string | null;
+    createdAt: string;
+    signedAt?: string | null;
+    signerName?: string | null;
+    client: { name: string } | null;
+    company: { name: string; gstin?: string | null } | null;
+}
+
 export const proposalsApi = {
     list: (params?: { clientId?: number; status?: string; limit?: number; offset?: number }) =>
         apiCall<{ proposals: Proposal[]; total: number }>(`/proposals${buildQueryString(params || {})}`),
@@ -211,8 +226,17 @@ export const proposalsApi = {
     delete: (id: number) =>
         apiCall<void>(`/proposals/${id}`, { method: 'DELETE' }),
 
-    getPublic: (id: number) =>
-        apiCall<Proposal>(`/proposals/${id}/public`, { method: 'GET' }),
+    getPublic: (token: string) =>
+        apiCall<PublicProposal>(`/proposals/public/${encodeURIComponent(token)}`, { method: 'GET' }),
+
+    acceptPublic: (token: string, data: { signerName: string; signature: string }) =>
+        apiCall<PublicProposal>(`/proposals/public/${encodeURIComponent(token)}/accept`, { method: 'POST', body: JSON.stringify(data) }),
+
+    declinePublic: (token: string) =>
+        apiCall<PublicProposal>(`/proposals/public/${encodeURIComponent(token)}/decline`, { method: 'POST' }),
+
+    share: (id: number) =>
+        apiCall<{ token: string; path: string }>(`/proposals/${id}/share`, { method: 'POST' }),
 
     generateHTML: (proposalId: number, userId: number) =>
         apiCall<{ html: string }>(`/proposals/${proposalId}/generate-html`, { method: 'POST', body: JSON.stringify({ userId }) }),

@@ -46,8 +46,13 @@ router.get('/:id', async (req: AuthRequest, res) => {
 // ─── POST /payments ─────────────────────────────────────────
 router.post('/', async (req: AuthRequest, res) => {
     try {
+        const { id: _id, userId: _uid, ...data } = req.body || {};
+        if (data.invoiceId) {
+            const invoice = await prisma.invoice.findFirst({ where: { id: Number(data.invoiceId), userId: req.userId }, select: { id: true } });
+            if (!invoice) { res.status(404).json({ message: 'Invoice not found' }); return; }
+        }
         const payment = await prisma.payment.create({
-            data: { ...req.body, userId: req.userId! },
+            data: { ...data, userId: req.userId! },
         });
         res.status(201).json(payment);
     } catch (err: any) {

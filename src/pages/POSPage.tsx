@@ -28,7 +28,7 @@ import PosReceiptModal from "@/components/pos/PosReceiptModal";
 
 interface CreateSaleRequest {
   tenantId: number;
-  outletId: number;
+  outletId?: number;
   customerId?: number;
   items: any[];
   discountAmount: number;
@@ -178,9 +178,9 @@ export function POSPage() {
 
     const { subtotal, total } = calculateTotals();
 
+    // The server uses the signed-in user's own business and main outlet
     const saleRequest = {
-      tenantId: 1,
-      outletId: 1,
+      tenantId: 0,
       customerId,
       transactionType: 'sale',
       items: cart.map(item => ({

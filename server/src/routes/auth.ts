@@ -6,7 +6,7 @@ import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { sendPasswordResetEmail } from '../services/email';
 
 const router = Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
+import { jwtSecret } from '../middleware/auth';
 
 // ─── Validation helpers ──────────────────────────────────
 const PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
@@ -111,7 +111,7 @@ router.post('/register', async (req, res) => {
 
         const token = jwt.sign(
             { userId: user.id, email: user.email, role: user.role, firstName: user.firstName, lastName: user.lastName, companyName: user.companyName },
-            JWT_SECRET,
+            jwtSecret(),
             { expiresIn: '24h' }
         );
 
@@ -154,7 +154,7 @@ router.post('/login', async (req, res) => {
 
         const token = jwt.sign(
             { userId: user.id, email: user.email, role: user.role, firstName: user.firstName, lastName: user.lastName, companyName: user.companyName },
-            JWT_SECRET,
+            jwtSecret(),
             { expiresIn: '24h' }
         );
 
@@ -296,7 +296,7 @@ router.post('/oauth', async (req, res) => {
         // Generate JWT
         const token = jwt.sign(
             { userId: user.id, email: user.email, role: user.role, firstName: user.firstName, lastName: user.lastName, companyName: user.companyName },
-            JWT_SECRET,
+            jwtSecret(),
             { expiresIn: '24h' }
         );
 
@@ -339,7 +339,7 @@ router.post('/refresh', authMiddleware, async (req: AuthRequest, res) => {
 
         const token = jwt.sign(
             { userId: user.id, email: user.email, role: user.role, firstName: user.firstName, lastName: user.lastName, companyName: user.companyName },
-            JWT_SECRET,
+            jwtSecret(),
             { expiresIn: '24h' }
         );
 
@@ -398,7 +398,7 @@ router.post('/change-password', authMiddleware, async (req: AuthRequest, res) =>
         // Issue a new token
         const token = jwt.sign(
             { userId: user.id, email: user.email, role: user.role, firstName: user.firstName, lastName: user.lastName, companyName: user.companyName },
-            JWT_SECRET,
+            jwtSecret(),
             { expiresIn: '24h' }
         );
 

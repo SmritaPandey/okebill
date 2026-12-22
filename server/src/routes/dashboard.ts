@@ -1,13 +1,14 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
-import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { authMiddleware, tenantMiddleware, AuthRequest } from '../middleware/auth';
 
 const router = Router();
 
 // GET /dashboard/overview
-router.get('/overview', authMiddleware, async (req: AuthRequest, res) => {
+router.get('/overview', authMiddleware, tenantMiddleware, async (req: AuthRequest, res) => {
     try {
-        const { tenantId, dateFrom, dateTo } = req.query;
+        const { dateFrom, dateTo } = req.query;
+        const tenantId = req.tenantId; // never trust a tenantId from the browser
 
         // Billing dashboard (user-scoped)
         const [totalClients, totalProposals, totalInvoices, totalPayments, invoices, recentInvoices] = await Promise.all([

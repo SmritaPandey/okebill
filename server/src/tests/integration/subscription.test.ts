@@ -54,11 +54,11 @@ describe('GET /subscription/plans', () => {
         }
     });
 
-    it('should require authentication', async () => {
+    it('should be public so the pricing page can load plans', async () => {
         const res = await request(app)
             .get('/subscription/plans');
 
-        expect(res.status).toBe(401);
+        expect(res.status).toBe(200);
     });
 });
 

@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { proposalsApi, clientsApi, settingsApi } from '@/lib/api-client';
+import { proposalsApi } from '@/lib/api-client';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { toast } from 'sonner';
@@ -44,47 +44,38 @@ const ProposalPublicView = () => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [isDrawing, setIsDrawing] = useState(false);
 
+    const [signerName, setSignerName] = useState('');
+    const [hasDrawn, setHasDrawn] = useState(false);
+
+    const applyPublic = (data: Awaited<ReturnType<typeof proposalsApi.getPublic>>) => {
+        const items = Array.isArray(data.items) ? data.items : [];
+        const description = [data.notes, ...items.map((it: any) => it?.description || it?.name).filter(Boolean)].filter(Boolean).join('\n');
+        setProposal({
+            id: String(data.id),
+            title: data.title,
+            description: description || null,
+            service_type: null,
+            amount: Number(data.total) || 0,
+            tax_rate: 0,
+            valid_until: data.validUntil || null,
+            status: data.status,
+            client_id: '',
+            user_id: '',
+        });
+        setIsAccepted(data.status === 'accepted');
+        setClient(data.client ? { name: data.client.name, email: '' } : null);
+        setCompany(data.company ? { name: data.company.name, address: data.company.gstin ? `GSTIN ${data.company.gstin}` : null, logo_url: null, primary_color: null } : null);
+        if (data.signerName) setSignerName(data.signerName);
+    };
+
     useEffect(() => {
         const fetchProposal = async () => {
             if (!proposalId) return;
-
             try {
-                // Fetch proposal via public endpoint
-                const proposalData = await proposalsApi.getPublic(Number(proposalId));
-                const mapped = {
-                    id: String(proposalData.id),
-                    title: proposalData.title,
-                    description: (proposalData as any).notes || null,
-                    service_type: null,
-                    amount: proposalData.total || 0,
-                    tax_rate: 0,
-                    valid_until: proposalData.validUntil || null,
-                    status: proposalData.status,
-                    client_id: String(proposalData.clientId),
-                    user_id: String(proposalData.userId),
-                };
-                setProposal(mapped);
-                setIsAccepted(mapped.status === 'accepted');
-
-                // Fetch client
-                try {
-                    const clientData = await clientsApi.get(Number(mapped.client_id));
-                    setClient({ name: clientData.name, email: clientData.contactEmail });
-                } catch { /* public view may not have client access */ }
-
-                // Fetch company settings
-                try {
-                    const settings = await settingsApi.get();
-                    setCompany({
-                        name: settings.companyName || '',
-                        address: settings.companyAddress || null,
-                        logo_url: null,
-                        primary_color: null,
-                    });
-                } catch { /* ignore */ }
+                // proposalId in the address is the private share token
+                applyPublic(await proposalsApi.getPublic(proposalId));
             } catch (error) {
                 console.error('Error fetching proposal:', error);
-                toast.error('Failed to load proposal');
             } finally {
                 setIsLoading(false);
             }
@@ -125,12 +116,14 @@ const ProposalPublicView = () => {
         ctx.strokeStyle = '#1a1a1a';
         ctx.lineTo(x, y);
         ctx.stroke();
+        setHasDrawn(true);
     };
 
     const stopDrawing = () => {
+        if (!isDrawing) return;
         setIsDrawing(false);
         const canvas = canvasRef.current;
-        if (canvas) {
+        if (canvas && hasDrawn) {
             setSignatureData(canvas.toDataURL('image/png'));
         }
     };
@@ -142,20 +135,21 @@ const ProposalPublicView = () => {
         if (!ctx) return;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         setSignatureData(null);
+        setHasDrawn(false);
     };
 
     const handleAccept = async () => {
-        if (!proposal || !signatureData) return;
+        if (!proposal || !signatureData || !proposalId) return;
+        if (signerName.trim().length < 2) { toast.error('Please type your full name'); return; }
 
         setIsSigning(true);
         try {
-            await proposalsApi.updateStatus(Number(proposal.id), 'accepted');
-
+            applyPublic(await proposalsApi.acceptPublic(proposalId, { signerName: signerName.trim(), signature: signatureData }));
             setIsAccepted(true);
             toast.success('Proposal accepted! We will be in touch soon.');
-        } catch (error) {
+        } catch (error: any) {
             console.error('Error accepting proposal:', error);
-            toast.error('Failed to accept proposal. Please try again.');
+            toast.error(error?.message || 'Failed to accept proposal. Please try again.');
         } finally {
             setIsSigning(false);
         }
@@ -221,7 +215,7 @@ const ProposalPublicView = () => {
                         <CheckCircle className="h-6 w-6 text-green-600" />
                         <div>
                             <p className="font-semibold text-green-800">Proposal Accepted</p>
-                            <p className="text-sm text-green-600">Thank you for accepting this proposal.</p>
+                            <p className="text-sm text-green-600">Thank you for accepting this proposal.{signerName ? ` Signed by ${signerName}.` : ''}</p>
                         </div>
                     </div>
                 )}
@@ -241,7 +235,6 @@ const ProposalPublicView = () => {
                             <div>
                                 <p className="text-sm text-gray-500">Prepared for</p>
                                 <p className="font-semibold">{client?.name}</p>
-                                <p className="text-sm text-gray-500">{client?.email}</p>
                             </div>
                         </div>
 
@@ -329,13 +322,22 @@ const ProposalPublicView = () => {
                             </div>
                             <p className="text-sm text-gray-400 text-center">Draw your signature above</p>
 
+                            <input
+                                type="text"
+                                value={signerName}
+                                onChange={(e) => setSignerName(e.target.value)}
+                                placeholder="Type your full name"
+                                aria-label="Your full name"
+                                className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                            />
+
                             <div className="flex gap-3">
                                 <Button variant="outline" onClick={clearSignature} className="flex-1">
                                     Clear
                                 </Button>
                                 <Button
                                     onClick={handleAccept}
-                                    disabled={!signatureData || isSigning}
+                                    disabled={!signatureData || signerName.trim().length < 2 || isSigning}
                                     className="flex-1"
                                     style={{ backgroundColor: primaryColor }}
                                 >
