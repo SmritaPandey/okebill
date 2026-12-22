@@ -81,6 +81,17 @@ const RecurringInvoicesPage: React.FC = () => {
     },
   });
 
+  // Make this period's invoice straight away
+  const generateMutation = useMutation({
+    mutationFn: (id: number) => recurringInvoicesApi.generateNow(id),
+    onSuccess: (inv) => {
+      queryClient.invalidateQueries({ queryKey: ['recurring-invoices'] });
+      queryClient.invalidateQueries({ queryKey: ['invoices'] });
+      toast.success(`Invoice ${inv?.invoiceNumber || ''} created`);
+    },
+    onError: (e: any) => toast.error(e?.message || 'Could not create the invoice'),
+  });
+
   // Delete mutation
   const deleteMutation = useMutation({
     mutationFn: (id: number) => recurringInvoicesApi.delete(id),
@@ -203,12 +214,20 @@ const RecurringInvoicesPage: React.FC = () => {
                       {item.notes && <p className="text-sm text-zinc-400 mt-2">{item.notes}</p>}
                     </div>
                     <div className="flex gap-2">
+                      <button
+                        onClick={() => generateMutation.mutate(item.id)}
+                        disabled={generateMutation.isPending}
+                        title="Create this period's invoice now"
+                        className="px-3 py-1.5 bg-blue-50 text-blue-600 rounded-xl hover:bg-blue-100 text-xs font-medium flex items-center gap-1"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" /> Invoice now
+                      </button>
                       <button onClick={() => toggleMutation.mutate(item.id)} className={`px-3 py-1.5 rounded-xl text-xs font-medium ${
                         item.active ? 'bg-amber-50 text-amber-600 hover:bg-amber-100' : 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100'
                       }`}>
                         {item.active ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                       </button>
-                      <button onClick={() => deleteMutation.mutate(item.id)} className="px-3 py-1.5 bg-red-50 text-red-500 rounded-xl hover:bg-red-100">
+                      <button aria-label="Delete recurring invoice" onClick={() => { if (window.confirm('Delete this recurring invoice? Invoices it already made stay.')) deleteMutation.mutate(item.id); }} className="px-3 py-1.5 bg-red-50 text-red-500 rounded-xl hover:bg-red-100">
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>

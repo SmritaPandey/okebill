@@ -906,6 +906,9 @@ export const recurringInvoicesApi = {
         apiCall<RecurringInvoiceItem>(`/recurring-invoices/${id}/toggle`, { method: 'PATCH' }),
 
     delete: (id: number) => apiCall<void>(`/recurring-invoices/${id}`, { method: 'DELETE' }),
+
+    generateNow: (id: number) =>
+        apiCall<{ invoiceNumber: string }>(`/recurring-invoices/${id}/generate-now`, { method: 'POST' }),
 };
 
 // ─── Subscription Service ──────────────────────────────────
