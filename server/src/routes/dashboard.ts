@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
 import { authMiddleware, tenantMiddleware, AuthRequest } from '../middleware/auth';
+import { ensureTenantForUser } from '../lib/tenant';
 
 const router = Router();
 
@@ -101,10 +102,17 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
             endDate: end.toISOString(),
         };
 
+        // Reports count issued invoices by their invoice date; drafts and
+        // cancelled invoices are left out.
         const whereInvoice: any = {
             userId: req.userId,
-            createdAt: { gte: start, lte: end },
+            issueDate: { gte: start, lte: end },
+            status: { notIn: ['draft', 'cancelled'] },
+            invoiceType: { notIn: ['proforma', 'estimate'] },
         };
+        const tenantId = ['inventory_report', 'balance_sheet'].includes(String(reportType))
+            ? (await ensureTenantForUser(req.userId!)).tenantId : undefined;
+        const liveExpense = { status: { not: 'rejected' } };
         if (clientId) whereInvoice.clientId = Number(clientId);
 
         switch (reportType) {
@@ -144,6 +152,7 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
 
             case 'inventory_report': {
                 const products = await prisma.product.findMany({
+                    where: { tenantId },
                     include: { inventory: true }
                 });
 
@@ -210,47 +219,65 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
             }
 
             case 'financial_summary': {
-                const invoices = await prisma.invoice.findMany({
-                    where: whereInvoice
-                });
+                // Profit and loss on an accrual basis, before GST: sales less
+                // credit notes, less purchases and expenses.
+                const [invoices, expenses, purchases, notes] = await Promise.all([
+                    prisma.invoice.findMany({ where: whereInvoice }),
+                    prisma.expense.findMany({ where: { userId: req.userId, date: { gte: start, lte: end }, ...liveExpense } }),
+                    prisma.purchaseInvoice.findMany({ where: { userId: req.userId, invoiceDate: { gte: start, lte: end }, status: { not: 'cancelled' } } }),
+                    prisma.creditNote.findMany({ where: { userId: req.userId, issueDate: { gte: start, lte: end }, status: { in: ['issued', 'applied'] } } }),
+                ]);
 
-                const expenses = await prisma.expense.findMany({
-                    where: {
-                        userId: req.userId,
-                        date: { gte: start, lte: end }
-                    }
-                });
-
-                const totalRevenue = invoices.filter(inv => inv.status === 'paid').reduce((sum, inv) => sum + Number(inv.total), 0);
-                const totalExpenses = expenses.reduce((sum, exp) => sum + Number(exp.amount), 0);
+                const sales = invoices.reduce((sum, inv) => sum + Number(inv.subtotal), 0);
+                const creditNotes = notes.filter(n => n.type !== 'debit').reduce((sum, n) => sum + Number(n.subtotal), 0);
+                const debitNotes = notes.filter(n => n.type === 'debit').reduce((sum, n) => sum + Number(n.subtotal), 0);
+                const totalRevenue = sales - creditNotes + debitNotes;
+                const purchaseCost = purchases.reduce((sum, p) => sum + (p.purchaseType === 'purchase_return' ? -1 : 1) * Number(p.subtotal), 0);
+                const operatingExpenses = expenses.reduce((sum, exp) => sum + Number(exp.amount), 0);
+                const totalExpenses = purchaseCost + operatingExpenses;
                 const netProfit = totalRevenue - totalExpenses;
 
                 data.summary = {
                     totalRevenue,
+                    salesBeforeReturns: sales,
+                    creditNotes,
+                    costOfPurchases: purchaseCost,
+                    operatingExpenses,
                     totalExpenses,
                     netProfit,
                     profitMargin: totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0,
                     invoiceCount: invoices.length,
-                    expenseCount: expenses.length
+                    expenseCount: expenses.length,
+                    basis: 'Accrual, before GST',
                 };
-                
+
                 data.details = {
                     revenueItems: invoices.map(inv => ({
                         id: inv.id,
                         type: 'revenue',
                         reference: inv.invoiceNumber,
-                        description: `Invoice Payment`,
-                        amount: Number(inv.total),
-                        date: inv.createdAt.toISOString()
+                        description: 'Sales (before GST)',
+                        amount: Number(inv.subtotal),
+                        date: inv.issueDate.toISOString()
                     })),
-                    expenseItems: expenses.map(exp => ({
-                        id: exp.id,
-                        type: 'expense',
-                        reference: exp.vendor || 'General',
-                        description: exp.description || exp.category,
-                        amount: Number(exp.amount),
-                        date: exp.date.toISOString()
-                    }))
+                    expenseItems: [
+                        ...expenses.map(exp => ({
+                            id: exp.id,
+                            type: 'expense',
+                            reference: exp.vendor || 'General',
+                            description: exp.description || exp.category,
+                            amount: Number(exp.amount),
+                            date: exp.date.toISOString()
+                        })),
+                        ...purchases.map(p => ({
+                            id: p.id,
+                            type: 'purchase',
+                            reference: p.supplierName,
+                            description: `${p.purchaseType === 'purchase_return' ? 'Purchase return' : 'Purchase'} ${p.invoiceNumber}`,
+                            amount: (p.purchaseType === 'purchase_return' ? -1 : 1) * Number(p.subtotal),
+                            date: p.invoiceDate.toISOString()
+                        })),
+                    ]
                 };
                 break;
             }
@@ -272,7 +299,7 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
                         igst: isInter ? totalTax : 0,
                         totalTax,
                         totalAmount: Number(inv.total),
-                        date: inv.createdAt.toISOString()
+                        date: inv.issueDate.toISOString()
                     };
                 });
 
@@ -325,93 +352,66 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
             }
 
             case 'balance_sheet': {
-                // 1. Cash & Bank: Payments received minus expenses paid
-                const payments = await prisma.payment.findMany({
-                    where: {
-                        userId: req.userId,
-                        paymentDate: { lte: end }
-                    }
-                });
-                const totalCashIn = payments.reduce((sum, p) => sum + Number(p.amount), 0);
+                const asOf = { lte: end };
+                const [payments, expenses, paidPurchases, openInvoices, products, unpaidPurchases, salesForGst, purchasesForGst, notesForGst] = await Promise.all([
+                    prisma.payment.findMany({ where: { userId: req.userId, paymentDate: asOf }, select: { amount: true } }),
+                    prisma.expense.findMany({ where: { userId: req.userId, date: asOf, ...liveExpense }, select: { amount: true, gst: true } }),
+                    prisma.purchaseInvoice.findMany({ where: { userId: req.userId, invoiceDate: asOf }, select: { amountPaid: true } }),
+                    prisma.invoice.findMany({
+                        where: { userId: req.userId, issueDate: asOf, status: { in: ['pending', 'sent', 'overdue', 'partially_paid'] } },
+                        select: { total: true, payments: { where: { paymentDate: asOf }, select: { amount: true } } },
+                    }),
+                    prisma.product.findMany({ where: { tenantId }, include: { inventory: true } }),
+                    prisma.purchaseInvoice.findMany({ where: { userId: req.userId, invoiceDate: asOf, status: { notIn: ['paid', 'cancelled', 'draft'] } }, select: { total: true, amountPaid: true } }),
+                    prisma.invoice.findMany({ where: { userId: req.userId, issueDate: asOf, status: { notIn: ['draft', 'cancelled'] }, invoiceType: { notIn: ['proforma', 'estimate'] } }, select: { taxAmount: true } }),
+                    prisma.purchaseInvoice.findMany({ where: { userId: req.userId, invoiceDate: asOf, status: { in: ['received', 'paid'] } }, select: { taxAmount: true, purchaseType: true } }),
+                    prisma.creditNote.findMany({ where: { userId: req.userId, issueDate: asOf, status: { in: ['issued', 'applied'] } }, select: { taxAmount: true, type: true } }),
+                ]);
 
-                const expenses = await prisma.expense.findMany({
-                    where: {
-                        userId: req.userId,
-                        date: { lte: end }
-                    }
-                });
-                const totalCashOut = expenses.reduce((sum, exp) => sum + Number(exp.amount), 0);
+                // 1. Cash & bank: money received less money paid out
+                const totalCashIn = payments.reduce((sum, p) => sum + Number(p.amount), 0);
+                const totalCashOut = expenses.reduce((sum, exp) => sum + Number(exp.amount) + Number(exp.gst), 0)
+                    + paidPurchases.reduce((sum, p) => sum + Number(p.amountPaid), 0);
                 const cashAndBank = totalCashIn - totalCashOut;
 
-                // 2. Accounts Receivable: Unpaid invoices
-                const unpaidInvoices = await prisma.invoice.findMany({
-                    where: {
-                        userId: req.userId,
-                        createdAt: { lte: end },
-                        status: { in: ['pending', 'sent', 'overdue'] }
-                    }
-                });
-                const accountsReceivable = unpaidInvoices.reduce((sum, inv) => sum + Number(inv.total), 0);
+                // 2. Debtors: what clients still owe on issued invoices
+                const accountsReceivable = openInvoices.reduce((sum, inv) => sum + Math.max(0, Number(inv.total) - inv.payments.reduce((a, p) => a + Number(p.amount), 0)), 0);
 
-                // 3. Inventory Valuation: Sum of quantity * costPrice
-                const products = await prisma.product.findMany({
-                    include: { inventory: true }
-                });
+                // 3. Stock at cost
                 let inventoryValuation = 0;
                 products.forEach(prod => {
-                    const qty = prod.inventory.reduce((sum, inv) => sum + Number(inv.quantity), 0);
-                    const avgCost = prod.inventory.length > 0 ? prod.inventory.reduce((sum, inv) => sum + Number(inv.costPrice || 0), 0) / prod.inventory.length : 0;
-                    inventoryValuation += qty * avgCost;
+                    prod.inventory.forEach(inv => { inventoryValuation += Number(inv.quantity) * Number(inv.costPrice || 0); });
                 });
 
-                // 4. Accounts Payable: Unpaid purchase invoices
-                const unpaidPurchases = await prisma.purchaseInvoice.findMany({
-                    where: {
-                        userId: req.userId,
-                        invoiceDate: { lte: end },
-                        status: { not: 'paid' }
-                    }
-                });
-                const accountsPayable = unpaidPurchases.reduce((sum, p) => sum + (Number(p.total) - Number(p.amountPaid)), 0);
+                // 4. Creditors: what is still owed to suppliers
+                const accountsPayable = unpaidPurchases.reduce((sum, p) => sum + Math.max(0, Number(p.total) - Number(p.amountPaid)), 0);
 
-                // 5. GST Payable: GST collected on sales minus GST paid on purchases/expenses
-                const salesInvoicesForGst = await prisma.invoice.findMany({
-                    where: {
-                        userId: req.userId,
-                        createdAt: { lte: end },
-                        status: { in: ['paid', 'pending', 'sent'] }
-                    }
-                });
-                const gstCollected = salesInvoicesForGst.reduce((sum, inv) => sum + Number(inv.taxAmount), 0);
-
-                const gstPaidExpenses = expenses.reduce((sum, exp) => sum + Number(exp.gst), 0);
-                const purchasesForGst = await prisma.purchaseInvoice.findMany({
-                    where: {
-                        userId: req.userId,
-                        invoiceDate: { lte: end }
-                    }
-                });
-                const gstPaidPurchases = purchasesForGst.reduce((sum, p) => sum + Number(p.taxAmount), 0);
-                const gstPaid = gstPaidExpenses + gstPaidPurchases;
-                
+                // 5. GST payable: tax on sales (after credit and debit notes) less input tax credit
+                const gstCollected = salesForGst.reduce((sum, inv) => sum + Number(inv.taxAmount), 0)
+                    - notesForGst.filter(n => n.type !== 'debit').reduce((sum, n) => sum + Number(n.taxAmount), 0)
+                    + notesForGst.filter(n => n.type === 'debit').reduce((sum, n) => sum + Number(n.taxAmount), 0);
+                const gstPaid = expenses.reduce((sum, exp) => sum + Number(exp.gst), 0)
+                    + purchasesForGst.reduce((sum, p) => sum + (p.purchaseType === 'purchase_return' ? -1 : 1) * Number(p.taxAmount), 0);
                 const gstPayable = gstCollected - gstPaid;
 
-                // 6. Retained Earnings
-                const retainedEarnings = cashAndBank + accountsReceivable + inventoryValuation - accountsPayable - gstPayable;
+                // 6. Owner's equity is what is left once liabilities are covered
+                const totalAssets = cashAndBank + accountsReceivable + inventoryValuation;
+                const totalLiabilities = accountsPayable + gstPayable;
+                const retainedEarnings = totalAssets - totalLiabilities;
 
                 data.summary = {
                     cashAndBank,
                     accountsReceivable,
                     inventoryValuation,
-                    totalAssets: cashAndBank + accountsReceivable + inventoryValuation,
+                    totalAssets,
                     accountsPayable,
                     gstPayable,
-                    totalLiabilities: accountsPayable + gstPayable,
+                    totalLiabilities,
                     retainedEarnings,
                     totalEquity: retainedEarnings,
-                    totalLiabilitiesAndEquity: accountsPayable + gstPayable + retainedEarnings
+                    totalLiabilitiesAndEquity: totalLiabilities + retainedEarnings
                 };
-                
+
                 data.details = {
                     assets: [
                         { name: 'Cash & Bank Balances', amount: cashAndBank },
@@ -423,7 +423,7 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
                         { name: 'GST / Tax Payable', amount: gstPayable }
                     ],
                     equity: [
-                        { name: 'Retained Earnings', amount: retainedEarnings }
+                        { name: "Owner's equity and retained earnings", amount: retainedEarnings }
                     ]
                 };
                 break;
@@ -444,10 +444,11 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
                 const periodExpenses = await prisma.expense.findMany({
                     where: {
                         userId: req.userId,
-                        date: { gte: start, lte: end }
+                        date: { gte: start, lte: end },
+                        ...liveExpense
                     }
                 });
-                const totalExpenseOutflow = periodExpenses.reduce((sum, exp) => sum + Number(exp.amount), 0);
+                const totalExpenseOutflow = periodExpenses.reduce((sum, exp) => sum + Number(exp.amount) + Number(exp.gst), 0);
 
                 const periodPurchases = await prisma.purchaseInvoice.findMany({
                     where: {
@@ -472,10 +473,11 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
                 const preExpenses = await prisma.expense.findMany({
                     where: {
                         userId: req.userId,
-                        date: { lt: start }
+                        date: { lt: start },
+                        ...liveExpense
                     }
                 });
-                const preCashOutExpenses = preExpenses.reduce((sum, exp) => sum + Number(exp.amount), 0);
+                const preCashOutExpenses = preExpenses.reduce((sum, exp) => sum + Number(exp.amount) + Number(exp.gst), 0);
 
                 const prePurchases = await prisma.purchaseInvoice.findMany({
                     where: {
@@ -510,7 +512,7 @@ router.get('/reports', authMiddleware, async (req: AuthRequest, res) => {
                             date: exp.date.toISOString(),
                             reference: exp.vendor || 'Expense',
                             description: exp.description || exp.category,
-                            amount: Number(exp.amount),
+                            amount: Number(exp.amount) + Number(exp.gst),
                             type: 'expense'
                         })),
                         ...periodPurchases.filter(p => Number(p.amountPaid) > 0).map(p => ({

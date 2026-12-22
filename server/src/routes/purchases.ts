@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { ensureTenantForUser } from '../lib/tenant';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 
 const router = Router();
@@ -57,6 +58,13 @@ router.post('/', async (req: AuthRequest, res) => {
         }
         if (!invoiceNumber) {
             res.status(400).json({ message: 'Invoice number is required' }); return;
+        }
+
+        if (supplierId) {
+            const { tenantId } = await ensureTenantForUser(req.userId!);
+            if (!(await prisma.supplier.findFirst({ where: { id: Number(supplierId), tenantId }, select: { id: true } }))) {
+                res.status(400).json({ message: 'Choose one of your suppliers' }); return;
+            }
         }
 
         // Auto-detect supply type

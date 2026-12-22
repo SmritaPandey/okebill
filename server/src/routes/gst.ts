@@ -432,6 +432,7 @@ router.get('/gstr1/export', authMiddleware, async (req: AuthRequest, res) => {
                 userId: req.userId,
                 issueDate: { gte: startDate, lte: endDate },
                 status: { in: ['sent', 'pending', 'paid', 'partially_paid', 'overdue'] },
+                invoiceType: { notIn: ['proforma', 'estimate'] },
             },
             include: { client: true },
         });
@@ -473,7 +474,7 @@ router.get('/gstr3b/export', authMiddleware, async (req: AuthRequest, res) => {
 
         const [invoices, purchases, notes, user] = await Promise.all([
             prisma.invoice.findMany({
-                where: { userId: req.userId, invoiceType: 'tax_invoice', issueDate: { gte: startDate, lte: endDate }, status: { in: ['sent', 'pending', 'paid', 'partially_paid', 'overdue'] } },
+                where: { userId: req.userId, invoiceType: { notIn: ['proforma', 'estimate'] }, issueDate: { gte: startDate, lte: endDate }, status: { in: ['sent', 'pending', 'paid', 'partially_paid', 'overdue'] } },
                 select: { subtotal: true, taxAmount: true, supplyType: true },
             }),
             prisma.purchaseInvoice.findMany({

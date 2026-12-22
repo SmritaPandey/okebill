@@ -78,6 +78,13 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
     try {
         const { clientId, invoiceId, type, items, subtotal, taxAmount, total, reason, status, notes } = req.body;
 
+        if (clientId && !(await prisma.client.findFirst({ where: { id: Number(clientId), userId: req.userId }, select: { id: true } }))) {
+            res.status(400).json({ message: 'Choose one of your clients' }); return;
+        }
+        if (invoiceId && !(await prisma.invoice.findFirst({ where: { id: Number(invoiceId), userId: req.userId }, select: { id: true } }))) {
+            res.status(400).json({ message: 'Choose one of your invoices' }); return;
+        }
+
         // Auto-generate number
         const prefix = (type === 'debit') ? 'DN' : 'CN';
         const creditNoteNumber = await nextDocNumber('creditNote', req.userId!, prefix);
