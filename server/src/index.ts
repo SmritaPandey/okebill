@@ -34,6 +34,7 @@ import barcodeRoutes from './routes/barcodes';
 import expenseRoutes from './routes/expenses';
 import creditNoteRoutes from './routes/credit-notes';
 import recurringInvoiceRoutes from './routes/recurring-invoices';
+import { startRecurringScheduler } from './services/recurring';
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -134,6 +135,7 @@ if (!process.env.VITEST) {
     app.listen(PORT, () => {
         console.log(`🚀 OkeBill API running on http://localhost:${PORT}`);
         console.log(`📋 Health check: http://localhost:${PORT}/health`);
+        startRecurringScheduler();
     });
 }
 
