@@ -509,7 +509,7 @@ const LandingPage = () => {
               <ul className="space-y-3 text-sm text-zinc-400">
                 <li><a href="/contact" className="hover:text-zinc-700 transition-colors">Support</a></li>
                 <li><a href="mailto:demo@okebill.com" className="hover:text-zinc-700 transition-colors">demo@okebill.com</a></li>
-                <li><a href="tel:+917752981110" className="hover:text-zinc-700 transition-colors">+91 77529 81110</a></li>
+                <li>okebill.com</li>
               </ul>
             </div>
           </div>
