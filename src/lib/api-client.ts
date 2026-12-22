@@ -90,6 +90,9 @@ async function apiCall<T>(path: string, options: RequestInit = {}, _isRetry = fa
         try {
             const parsed = JSON.parse(errorBody);
             message = parsed.message || parsed.error || message;
+            if (Array.isArray(parsed.problems) && parsed.problems.length) {
+                message = `${message}: ${parsed.problems.join('; ')}`;
+            }
         } catch {
             if (errorBody) message = errorBody;
         }
@@ -945,7 +948,38 @@ export const gstApi = {
 
     generateEInvoice: (invoiceId: number | string) =>
         apiCall<any>('/gst/e-invoice/generate', { method: 'POST', body: JSON.stringify({ invoiceId: Number(invoiceId) }) }),
+
+    /** File for the free IRP bulk upload (einvoice1.gst.gov.in). Saves it to the user's computer. */
+    downloadEInvoiceJson: async (invoiceId: number | string, invoiceNumber: string) => {
+        const data = await apiCall<any>(`/gst/e-invoice/${Number(invoiceId)}/json`);
+        saveJsonFile(data, `e-invoice-${invoiceNumber}.json`);
+    },
+
+    /** File for the e-way bill portal's "Generate Bulk" (ewaybillgst.gov.in). */
+    downloadEWayBillJson: async (invoiceId: number | string, invoiceNumber: string, transport: { distanceKm?: string | number; vehicleNo?: string; transportMode?: string; transporterGstin?: string; transporterName?: string }) => {
+        const q = new URLSearchParams();
+        Object.entries(transport).forEach(([k, v]) => { if (v !== undefined && v !== null && String(v) !== '') q.set(k, String(v)); });
+        const data = await apiCall<any>(`/gst/eway-bill/${Number(invoiceId)}/json?${q.toString()}`);
+        saveJsonFile(data, `e-way-bill-${invoiceNumber}.json`);
+    },
+
+    getCredentials: () => apiCall<{ eInvoice: { username: string; savedAt: string } | null; eWayBill: { username: string; savedAt: string } | null; gspConnected: boolean }>('/gst/credentials'),
+
+    saveCredentials: (kind: 'einv' | 'ewb', username: string, password: string) =>
+        apiCall<{ success: boolean; saved: boolean }>('/gst/credentials', { method: 'PUT', body: JSON.stringify({ kind, username, password }) }),
 };
+
+function saveJsonFile(data: unknown, filename: string) {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename.replace(/[^\w.-]/g, '_');
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 // ─── Developer access (API keys and webhooks) ──────────────
 export interface ApiKeyRow { id: number; name: string; prefix: string; lastUsedAt: string | null; createdAt: string }

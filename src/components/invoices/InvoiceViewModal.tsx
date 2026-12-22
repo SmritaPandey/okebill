@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Invoice } from '@/hooks/useInvoices';
 import { Client } from '@/hooks/useClients';
-import { Printer, FileCheck, Loader2 } from 'lucide-react';
+import { Printer, FileCheck, Loader2, Download } from 'lucide-react';
 import { gstApi } from '@/lib/api-client';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
@@ -46,6 +46,19 @@ const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
       toast.error(e?.message || 'Could not create the e-invoice');
     } finally {
       setEInvoicing(false);
+    }
+  };
+
+  const [downloading, setDownloading] = useState(false);
+  const downloadEInvoiceFile = async () => {
+    setDownloading(true);
+    try {
+      await gstApi.downloadEInvoiceJson(invoice.id, invoice.invoice_number);
+      toast.success('File saved. Upload it under Bulk Upload on einvoice1.gst.gov.in to get the IRN for free.');
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not make the file');
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -86,6 +99,12 @@ const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
                 <Button variant="outline" size="sm" onClick={generateEInvoice} disabled={eInvoicing} className="gap-2">
                   {eInvoicing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileCheck className="h-4 w-4" />}
                   Create e-invoice
+                </Button>
+              )}
+              {canEInvoice && (
+                <Button variant="outline" size="sm" onClick={downloadEInvoiceFile} disabled={downloading} className="gap-2" title="Download the e-invoice file to upload on the government portal for free">
+                  {downloading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                  Portal file
                 </Button>
               )}
               {onPrint && (

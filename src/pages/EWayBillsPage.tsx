@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/select';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
+import { gstApi } from '@/lib/api-client';
 import {
   Truck, Search, RefreshCw, FileText, CheckCircle, Clock,
   XCircle, AlertTriangle, ArrowRight, Package, MapPin,
@@ -55,7 +56,9 @@ const EWayBillsPage: React.FC = () => {
     transporterGstin: '',
     fromPincode: '',
     toPincode: '',
+    distanceKm: '',
   });
+  const [downloading, setDownloading] = useState(false);
 
   const fetchInvoices = async () => {
     try {
@@ -111,10 +114,23 @@ const EWayBillsPage: React.FC = () => {
         setSelectedInvoice(null);
         fetchInvoices();
       } else {
-        toast.error(data.error || data.message || 'Generation failed');
+        toast.error([data.error || data.message || 'Generation failed', ...(data.problems || [])].join(': '));
       }
     } catch { toast.error('Network error'); }
     finally { setGenerating(false); }
+  };
+
+  const handleDownload = async () => {
+    if (!selectedInvoice) return;
+    setDownloading(true);
+    try {
+      await gstApi.downloadEWayBillJson(selectedInvoice.id, selectedInvoice.invoiceNumber, genForm);
+      toast.success('File saved. On ewaybillgst.gov.in, choose e-Waybill > Generate Bulk and upload it. This is free.');
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not make the file');
+    } finally {
+      setDownloading(false);
+    }
   };
 
   const handleCancel = async (ewbNo: string) => {
@@ -144,6 +160,7 @@ const EWayBillsPage: React.FC = () => {
       transporterGstin: inv.transporterGstin || '',
       fromPincode: '',
       toPincode: '',
+      distanceKm: inv.distanceKm ? String(inv.distanceKm) : '',
     });
     setShowGenerate(true);
   };
@@ -258,16 +275,26 @@ const EWayBillsPage: React.FC = () => {
                 <Input value={genForm.toPincode} onChange={e => setGenForm({ ...genForm, toPincode: e.target.value })}
                   placeholder="110001" className="rounded-xl mt-1 font-mono" maxLength={6} />
               </div>
+              <div>
+                <Label className="text-xs">Distance (km)</Label>
+                <Input value={genForm.distanceKm} onChange={e => setGenForm({ ...genForm, distanceKm: e.target.value.replace(/\D/g, '') })}
+                  placeholder="120" className="rounded-xl mt-1 font-mono" maxLength={4} inputMode="numeric" />
+              </div>
             </div>
+            <p className="text-xs text-zinc-500">Leave the PIN codes empty to use the ones in your address and the client's address.</p>
 
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-700">
-              ⚠️ E-Way Bill is mandatory under GST for transporting goods valued at ₹50,000 or above. Ensure transporter details are accurate.
+              An e-way bill is needed to move goods worth ₹50,000 or more. Generate it here if automatic filing is switched on, or download the file and upload it on ewaybillgst.gov.in for free.
             </div>
 
             <div className="flex gap-2 pt-1">
               <Button onClick={handleGenerate} disabled={generating} className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl gap-2">
                 {generating ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Truck className="w-4 h-4" />}
                 {generating ? 'Generating...' : 'Generate E-Way Bill'}
+              </Button>
+              <Button onClick={handleDownload} disabled={downloading} variant="outline" className="rounded-xl gap-2" title="Download a file to upload on the e-way bill portal for free">
+                {downloading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
+                Download portal file
               </Button>
               <Button onClick={() => setShowGenerate(false)} variant="outline" className="rounded-xl">Cancel</Button>
             </div>
