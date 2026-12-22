@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useBranches } from "@/hooks/useBranches";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "../contexts/AuthContext";
 import {
@@ -41,6 +42,7 @@ export function InventoryPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const [outletFilter, setOutletFilter] = useState("all");
+  const { branches } = useBranches();
   const [alertFilter, setAlertFilter] = useState("all");
   const [isAdjustDialogOpen, setIsAdjustDialogOpen] = useState(false);
   const [selectedStock, setSelectedStock] = useState<any>(null);
@@ -226,9 +228,8 @@ export function InventoryPage() {
                   <SelectValue placeholder="All Outlets" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">All Outlets</SelectItem>
-                  <SelectItem value="1">Main Store</SelectItem>
-                  <SelectItem value="2">Warehouse</SelectItem>
+                  <SelectItem value="all">All branches</SelectItem>
+                  {branches.map((b) => <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>)}
                 </SelectContent>
               </Select>
               <Select value={alertFilter} onValueChange={setAlertFilter}>

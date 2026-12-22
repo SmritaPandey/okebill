@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Pencil, Trash2, Send, FileCheck, Link2, Receipt } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
+import { proposalsApi } from '@/lib/api-client';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -134,10 +135,14 @@ const ProposalList: React.FC<ProposalListProps> = ({
                     )}
 
                     {(proposal.status === 'sent' || proposal.status === 'accepted') && (
-                      <DropdownMenuItem onClick={() => {
-                        const publicUrl = `${window.location.origin}/p/${proposal.id}`;
-                        navigator.clipboard.writeText(publicUrl);
-                        toast.success('Link copied to clipboard!');
+                      <DropdownMenuItem onClick={async () => {
+                        try {
+                          const { path } = await proposalsApi.share(Number(proposal.id));
+                          await navigator.clipboard.writeText(`${window.location.origin}${path}`);
+                          toast.success('Link copied to clipboard!');
+                        } catch {
+                          toast.error('Could not create the link. Please try again.');
+                        }
                       }}>
                         <Link2 className="mr-2 h-4 w-4" />
                         Copy Shareable Link

@@ -499,16 +499,16 @@ const LandingPage = () => {
             <div>
               <h5 className="font-semibold text-zinc-900 mb-4 text-sm">Legal</h5>
               <ul className="space-y-3 text-sm text-zinc-400">
-                <li className="hover:text-zinc-700 cursor-pointer transition-colors" onClick={() => navigate('/refund-policy')}>Refund Policy</li>
-                <li className="hover:text-zinc-700 cursor-pointer transition-colors" onClick={() => navigate('/privacy')}>Privacy Policy</li>
-                <li className="hover:text-zinc-700 cursor-pointer transition-colors" onClick={() => navigate('/terms')}>Terms of Service</li>
+                <li><a href="/refund-policy" className="hover:text-zinc-700 transition-colors">Refund Policy</a></li>
+                <li><a href="/privacy" className="hover:text-zinc-700 transition-colors">Privacy Policy</a></li>
+                <li><a href="/terms" className="hover:text-zinc-700 transition-colors">Terms of Service</a></li>
               </ul>
             </div>
             <div>
               <h5 className="font-semibold text-zinc-900 mb-4 text-sm">Contact</h5>
               <ul className="space-y-3 text-sm text-zinc-400">
-                <li className="hover:text-zinc-700 cursor-pointer transition-colors" onClick={() => navigate('/contact')}>Support</li>
-                <li>demo@okebill.com</li>
+                <li><a href="/contact" className="hover:text-zinc-700 transition-colors">Support</a></li>
+                <li><a href="mailto:demo@okebill.com" className="hover:text-zinc-700 transition-colors">demo@okebill.com</a></li>
                 <li>okebill.com</li>
               </ul>
             </div>
@@ -516,9 +516,9 @@ const LandingPage = () => {
           <div className="pt-8 border-t border-zinc-100 flex flex-col md:flex-row items-center justify-between gap-4 max-w-5xl mx-auto">
             <p className="text-zinc-400 text-xs">© 2026 Ok<span className="text-emerald-400">e</span>Bill. All rights reserved.</p>
             <div className="flex gap-6 text-zinc-400 text-xs">
-              <span className="hover:text-zinc-600 cursor-pointer transition-colors" onClick={() => navigate('/refund-policy')}>Refund Policy</span>
-              <span className="hover:text-zinc-600 cursor-pointer transition-colors" onClick={() => navigate('/privacy')}>Privacy Policy</span>
-              <span className="hover:text-zinc-600 cursor-pointer transition-colors" onClick={() => navigate('/terms')}>Terms of Service</span>
+              <a href="/refund-policy" className="hover:text-zinc-600 transition-colors">Refund Policy</a>
+              <a href="/privacy" className="hover:text-zinc-600 transition-colors">Privacy Policy</a>
+              <a href="/terms" className="hover:text-zinc-600 transition-colors">Terms of Service</a>
             </div>
           </div>
         </div>

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { generateFromTemplate } from '../services/recurring';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 
 const router = Router();
@@ -84,6 +85,8 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
         if (!clientId || !nextDate) {
             return res.status(400).json({ message: 'clientId and nextDate are required' });
         }
+        const client = await prisma.client.findFirst({ where: { id: Number(clientId), userId: req.userId }, select: { id: true } });
+        if (!client) return res.status(400).json({ message: 'Choose one of your clients' });
 
         const item = await prisma.recurringInvoice.create({
             data: {
@@ -108,6 +111,20 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
     }
 });
 
+// POST /recurring-invoices/:id/generate-now: create this period's invoice immediately
+router.post('/:id/generate-now', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+        const existing = await prisma.recurringInvoice.findFirst({ where: { id: Number(req.params.id), userId: req.userId } });
+        if (!existing) return res.status(404).json({ message: 'Recurring invoice not found' });
+        if (!existing.active) return res.status(400).json({ message: 'This recurring invoice is paused' });
+        const invoice = await generateFromTemplate(existing.id, new Date(), true);
+        if (!invoice) return res.status(409).json({ message: 'Nothing to generate right now' });
+        res.status(201).json(invoice);
+    } catch (err: any) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
 // PUT /recurring-invoices/:id — Update
 router.put('/:id', authMiddleware, async (req: AuthRequest, res) => {
     try {
@@ -115,6 +132,11 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res) => {
             where: { id: Number(req.params.id), userId: req.userId },
         });
         if (!existing) return res.status(404).json({ message: 'Recurring invoice not found' });
+
+        if (req.body.clientId !== undefined) {
+            const client = await prisma.client.findFirst({ where: { id: Number(req.body.clientId), userId: req.userId }, select: { id: true } });
+            if (!client) return res.status(400).json({ message: 'Choose one of your clients' });
+        }
 
         const item = await prisma.recurringInvoice.update({
             where: { id: existing.id },

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -9,7 +9,10 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Invoice } from '@/hooks/useInvoices';
 import { Client } from '@/hooks/useClients';
-import { Printer } from 'lucide-react';
+import { Printer, FileCheck, Loader2, Download } from 'lucide-react';
+import { gstApi } from '@/lib/api-client';
+import { toast } from 'sonner';
+import { useQueryClient } from '@tanstack/react-query';
 
 interface InvoiceViewModalProps {
   isOpen: boolean;
@@ -26,6 +29,39 @@ const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
   client,
   onPrint,
 }) => {
+  const queryClient = useQueryClient();
+  const [irn, setIrn] = useState<string | null>(invoice.irn || null);
+  const [eInvoicing, setEInvoicing] = useState(false);
+  const canEInvoice = !irn && !['draft', 'cancelled'].includes(invoice.status);
+
+  const generateEInvoice = async () => {
+    setEInvoicing(true);
+    try {
+      const res = await gstApi.generateEInvoice(invoice.id);
+      if (!res?.success) throw new Error(res?.error || res?.message || 'Could not create the e-invoice');
+      setIrn(res.irn || res.data?.irn || null);
+      queryClient.invalidateQueries({ queryKey: ['invoices'] });
+      toast.success('E-invoice created');
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not create the e-invoice');
+    } finally {
+      setEInvoicing(false);
+    }
+  };
+
+  const [downloading, setDownloading] = useState(false);
+  const downloadEInvoiceFile = async () => {
+    setDownloading(true);
+    try {
+      await gstApi.downloadEInvoiceJson(invoice.id, invoice.invoice_number);
+      toast.success('File saved. Upload it under Bulk Upload on einvoice1.gst.gov.in to get the IRN for free.');
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not make the file');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
@@ -59,6 +95,18 @@ const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
             <span>Invoice {invoice.invoice_number}</span>
             <div className="flex items-center gap-2">
               {getStatusBadge(invoice.status)}
+              {canEInvoice && (
+                <Button variant="outline" size="sm" onClick={generateEInvoice} disabled={eInvoicing} className="gap-2">
+                  {eInvoicing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileCheck className="h-4 w-4" />}
+                  Create e-invoice
+                </Button>
+              )}
+              {canEInvoice && (
+                <Button variant="outline" size="sm" onClick={downloadEInvoiceFile} disabled={downloading} className="gap-2" title="Download the e-invoice file to upload on the government portal for free">
+                  {downloading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                  Portal file
+                </Button>
+              )}
               {onPrint && (
                 <Button variant="outline" size="sm" onClick={onPrint} className="gap-2">
                   <Printer className="h-4 w-4" />
@@ -70,6 +118,11 @@ const InvoiceViewModal: React.FC<InvoiceViewModalProps> = ({
         </DialogHeader>
 
         <div className="space-y-6">
+          {irn && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 break-all">
+              <span className="font-medium">IRN:</span> {irn}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-6">
             <div>
               <h3 className="text-sm font-medium text-muted-foreground">Bill To</h3>

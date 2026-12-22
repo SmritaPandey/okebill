@@ -34,9 +34,18 @@ import barcodeRoutes from './routes/barcodes';
 import expenseRoutes from './routes/expenses';
 import creditNoteRoutes from './routes/credit-notes';
 import recurringInvoiceRoutes from './routes/recurring-invoices';
+import developerRoutes from './routes/developer';
+import { startRecurringScheduler } from './services/recurring';
 
 const app = express();
 const PORT = process.env.PORT || 4000;
+
+// Behind a reverse proxy (Caddy on AWS), trust its X-Forwarded-For so rate
+// limits count each visitor, not the proxy. TRUST_PROXY is the number of hops.
+if (process.env.TRUST_PROXY) {
+    const hops = Number(process.env.TRUST_PROXY);
+    app.set('trust proxy', Number.isFinite(hops) ? hops : process.env.TRUST_PROXY);
+}
 
 // ─── Middleware ─────────────────────────────────────────────
 const allowedOrigins = process.env.CORS_ORIGIN
@@ -117,6 +126,7 @@ app.use('/barcodes', barcodeRoutes);
 app.use('/expenses', expenseRoutes);
 app.use('/credit-notes', creditNoteRoutes);
 app.use('/recurring-invoices', recurringInvoiceRoutes);
+app.use('/developer', developerRoutes);
 
 // ─── 404 Handler ────────────────────────────────────────────
 app.use((_req, res) => {
@@ -134,6 +144,7 @@ if (!process.env.VITEST) {
     app.listen(PORT, () => {
         console.log(`🚀 OkeBill API running on http://localhost:${PORT}`);
         console.log(`📋 Health check: http://localhost:${PORT}/health`);
+        startRecurringScheduler();
     });
 }
 

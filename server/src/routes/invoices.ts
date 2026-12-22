@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { emitWebhook } from '../services/webhooks';
+import { nextDocNumber } from '../lib/numbering';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
@@ -96,8 +98,8 @@ router.post('/import', upload.single('file'), async (req: AuthRequest, res) => {
 
         // Create invoices
         let invoicesCreated = 0;
-        const invoiceCount = await prisma.invoice.count({ where: { userId: req.userId } });
-        let counter = invoiceCount + 1;
+        const firstNumber = await nextDocNumber('invoice', req.userId!, 'INV');
+        let counter = parseInt(firstNumber.slice(4), 10);
 
         for (const [key, groupRows] of groups) {
             const clientName = key.split('|||')[0];
@@ -130,7 +132,7 @@ router.post('/import', upload.single('file'), async (req: AuthRequest, res) => {
             counter++;
 
             // Check for duplicate invoice number
-            const existing = await prisma.invoice.findUnique({ where: { invoiceNumber } });
+            const existing = await prisma.invoice.findFirst({ where: { userId: req.userId, invoiceNumber } });
             if (existing) {
                 errors.push(`Invoice ${invoiceNumber} already exists, skipped`);
                 continue;
@@ -297,11 +299,15 @@ router.post('/', async (req: AuthRequest, res) => {
         const prefix = invoiceType === 'proforma' ? 'PI' : invoiceType === 'estimate' ? 'EST' : 'INV';
 
         // Auto-generate invoice number with appropriate prefix
-        const count = await prisma.invoice.count({ where: { userId: req.userId } });
-        const invoiceNumber = `${prefix}-${String(count + 1).padStart(5, '0')}`;
+        const invoiceNumber = await nextDocNumber('invoice', req.userId!, prefix);
 
         const { clientId, items, subtotal, tax, taxAmount, total, dueDate, issueDate, notes, contractId, placeOfSupply,
-                ewayBillNumber, transportMode, vehicleNumber, transporterName, transporterGstin, distanceKm } = req.body;
+                ewayBillNumber, transportMode, vehicleNumber, transporterName, transporterGstin, distanceKm, taxRate } = req.body;
+
+        const client = await prisma.client.findFirst({ where: { id: Number(clientId), userId: req.userId }, select: { id: true } });
+        if (!client) { res.status(400).json({ message: 'Choose one of your clients' }); return; }
+        if (!dueDate || isNaN(new Date(dueDate).getTime())) { res.status(400).json({ message: 'A valid due date is required' }); return; }
+        const totals = computeInvoiceTotals(items, { taxRate, subtotal, taxAmount: tax ?? taxAmount, total });
 
         // Auto-detect supply type from GSTIN state codes
         let supplyType = 'intra';
@@ -320,14 +326,14 @@ router.post('/', async (req: AuthRequest, res) => {
         const invoice = await prisma.invoice.create({
             data: {
                 userId: req.userId!,
-                clientId: Number(clientId),
+                clientId: client.id,
                 contractId: contractId ? Number(contractId) : undefined,
                 invoiceNumber,
                 invoiceType,
                 items: items || [],
-                subtotal: subtotal || 0,
-                taxAmount: tax || taxAmount || 0,
-                total: total || 0,
+                subtotal: totals.subtotal,
+                taxAmount: totals.taxAmount,
+                total: totals.total,
                 dueDate: new Date(dueDate),
                 issueDate: issueDate ? new Date(issueDate) : new Date(),
                 notes: notes || null,
@@ -344,6 +350,7 @@ router.post('/', async (req: AuthRequest, res) => {
             },
             include: { client: true },
         });
+        emitWebhook(req.userId, 'invoice.created', webhookInvoice(invoice));
         res.status(201).json(invoice);
     } catch (err: any) {
         // Handle duplicate invoice number gracefully
@@ -367,16 +374,19 @@ router.put('/:id', async (req: AuthRequest, res) => {
             return;
         }
 
-        const { clientId, items, subtotal, tax, taxAmount, total, dueDate, notes,
+        const { clientId, items, subtotal, tax, taxAmount, total, dueDate, notes, taxRate,
                 ewayBillNumber, transportMode, vehicleNumber, transporterName, transporterGstin, distanceKm } = req.body;
+        if (clientId) {
+            const client = await prisma.client.findFirst({ where: { id: Number(clientId), userId: req.userId }, select: { id: true } });
+            if (!client) { res.status(400).json({ message: 'Choose one of your clients' }); return; }
+        }
+        const totals = items ? computeInvoiceTotals(items, { taxRate, subtotal, taxAmount: tax ?? taxAmount, total }) : null;
         const invoice = await prisma.invoice.update({
             where: { id: Number(req.params.id) },
             data: {
                 ...(clientId && { clientId: Number(clientId) }),
                 ...(items && { items }),
-                ...(subtotal !== undefined && { subtotal }),
-                ...(total !== undefined && { total }),
-                ...((tax !== undefined || taxAmount !== undefined) && { taxAmount: tax || taxAmount }),
+                ...(totals && { subtotal: totals.subtotal, taxAmount: totals.taxAmount, total: totals.total }),
                 ...(dueDate && { dueDate: new Date(dueDate) }),
                 ...(notes !== undefined && { notes }),
                 // E-Way Bill fields
@@ -423,53 +433,26 @@ router.patch('/:id/status', async (req: AuthRequest, res) => {
             return;
         }
 
+        const existing = await prisma.invoice.findFirst({
+            where: { id: Number(req.params.id), userId: req.userId },
+            select: { id: true, status: true },
+        });
+        if (!existing) { res.status(404).json({ message: 'Invoice not found' }); return; }
+
         const data: any = { status };
         if (status === 'paid') data.paidDate = new Date();
-
-        // Generate e-invoice data when sending
-        if (status === 'sent') {
-            data.sentAt = new Date();
-
-            // Generate IRN (Invoice Reference Number) — SHA256 hash of key invoice fields
-            const existing = await prisma.invoice.findFirst({
-                where: { id: Number(req.params.id), userId: req.userId },
-                include: { client: true },
-            });
-            if (existing && !existing.irn) {
-                // Create a deterministic IRN from invoice data
-                const irnInput = `${existing.invoiceNumber}|${existing.userId}|${existing.clientId}|${existing.total}|${existing.issueDate.toISOString()}`;
-                let hash = 0;
-                for (let i = 0; i < irnInput.length; i++) {
-                    const char = irnInput.charCodeAt(i);
-                    hash = ((hash << 5) - hash) + char;
-                    hash = hash & hash; // Convert to 32bit integer
-                }
-                const irn = Math.abs(hash).toString(16).padStart(16, '0').toUpperCase() +
-                    Date.now().toString(16).toUpperCase();
-
-                data.irn = irn;
-                data.eInvoiceData = {
-                    ackNo: Math.floor(100000000000 + Math.random() * 900000000000).toString(),
-                    ackDate: new Date().toISOString().split('T')[0],
-                    irn,
-                    // QR code is generated client-side using the IRN
-                    qrCode: `https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=${encodeURIComponent(JSON.stringify({
-                        irn,
-                        invoiceNumber: existing.invoiceNumber,
-                        sellerGstin: '', // Will be filled from settings
-                        buyerGstin: (existing.client as any)?.gstin || '',
-                        total: Number(existing.total),
-                        date: existing.issueDate.toISOString().split('T')[0],
-                    }))}`,
-                };
-            }
-        }
+        // An IRN only ever comes from the government's e-invoice system
+        // (POST /gst/e-invoice/generate), never from marking an invoice sent.
+        if (status === 'sent') data.sentAt = new Date();
 
         const invoice = await prisma.invoice.update({
-            where: { id: Number(req.params.id) },
+            where: { id: existing.id },
             data,
             include: { client: true },
         });
+        if (existing.status !== status && (status === 'sent' || status === 'paid')) {
+            emitWebhook(req.userId, status === 'sent' ? 'invoice.sent' : 'invoice.paid', webhookInvoice(invoice));
+        }
         res.json(invoice);
     } catch (err: any) {
         res.status(500).json({ message: err.message });
@@ -484,8 +467,7 @@ router.post('/:id/credit-note', async (req: AuthRequest, res) => {
         });
         if (!original) { res.status(404).json({ message: 'Invoice not found' }); return; }
 
-        const count = await prisma.invoice.count({ where: { userId: req.userId } });
-        const invoiceNumber = `CN-${String(count + 1).padStart(5, '0')}`;
+        const invoiceNumber = await nextDocNumber('invoice', req.userId!, 'CN');
 
         const creditNote = await prisma.invoice.create({
             data: {
@@ -542,8 +524,7 @@ router.post('/:id/convert-to-tax-invoice', async (req: AuthRequest, res) => {
             res.status(400).json({ message: 'This is already a tax invoice' }); return;
         }
 
-        const count = await prisma.invoice.count({ where: { userId: req.userId } });
-        const invoiceNumber = `INV-${String(count + 1).padStart(5, '0')}`;
+        const invoiceNumber = await nextDocNumber('invoice', req.userId!, 'INV');
 
         const taxInvoice = await prisma.invoice.create({
             data: {
@@ -588,5 +569,45 @@ router.post('/:id/convert-to-tax-invoice', async (req: AuthRequest, res) => {
         res.status(500).json({ message: err.message });
     }
 });
+
+/**
+ * Works out invoice totals on the server from the line items, so the GST
+ * maths can't drift from what the browser shows or be tampered with.
+ * Uses each item's gstRate when present, else the invoice-level taxRate.
+ * Falls back to the sent figures only when items carry no prices.
+ */
+/** The invoice fields sent in webhook events. */
+export function webhookInvoice(inv: any) {
+    return {
+        id: inv.id, invoiceNumber: inv.invoiceNumber, status: inv.status,
+        clientId: inv.clientId, clientName: inv.client?.name ?? null,
+        subtotal: Number(inv.subtotal), taxAmount: Number(inv.taxAmount), total: Number(inv.total),
+        issueDate: inv.issueDate, dueDate: inv.dueDate, paidDate: inv.paidDate ?? null,
+    };
+}
+
+export function computeInvoiceTotals(items: any, sent: { taxRate?: any; subtotal?: any; taxAmount?: any; total?: any }) {
+    const round = (n: number) => Math.round(n * 100) / 100;
+    const list = Array.isArray(items) ? items : [];
+    const priced = list.filter((it) => it && it.unitPrice !== undefined && it.unitPrice !== null && it.unitPrice !== '');
+    if (priced.length === 0) {
+        const sub = Number(sent.subtotal) || 0;
+        const tax = Number(sent.taxAmount) || 0;
+        return { subtotal: round(sub), taxAmount: round(tax), total: round(Number(sent.total) || sub + tax) };
+    }
+    const invoiceRate = sent.taxRate !== undefined && sent.taxRate !== null && sent.taxRate !== '' ? Number(sent.taxRate) : null;
+    let sub = 0;
+    let tax = 0;
+    for (const it of priced) {
+        const line = (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0) - (Number(it.discount) || 0);
+        sub += line;
+        const rate = it.gstRate !== undefined && it.gstRate !== null && it.gstRate !== '' ? Number(it.gstRate) : invoiceRate;
+        if (rate !== null && !isNaN(rate)) tax += line * rate / 100;
+    }
+    if (invoiceRate === null && !priced.some((it) => it.gstRate !== undefined && it.gstRate !== null && it.gstRate !== '')) {
+        tax = Number(sent.taxAmount) || 0;
+    }
+    return { subtotal: round(sub), taxAmount: round(tax), total: round(sub + tax) };
+}
 
 export default router;

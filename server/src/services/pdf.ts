@@ -35,6 +35,14 @@ function numberToWords(num: number): string {
 }
 
 // ─── Interfaces ───────────────────────────────────────────
+/** Turns a PNG or JPEG data URL into bytes PDFKit can draw; anything else is ignored. */
+function decodeImage(src?: string): Buffer | null {
+    const m = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(src || '');
+    if (!m) return null;
+    const buf = Buffer.from(m[2], 'base64');
+    return buf.length > 0 && buf.length <= 1_200_000 ? buf : null;
+}
+
 export interface InvoicePdfData {
     // Company (Seller)
     companyName: string;
@@ -43,7 +51,9 @@ export interface InvoicePdfData {
     companyPhone?: string;
     companyGstin?: string;
     companyPan?: string;
-    companyLogo?: string; // base64 or file path
+    companyLogo?: string; // data URL (PNG or JPEG) from the branding settings
+    brandColor?: string;  // #rrggbb from the branding settings
+    invoiceFooter?: string;
     // Client (Buyer)
     clientName: string;
     clientEmail: string;
@@ -119,15 +129,26 @@ export function generateInvoicePdf(data: InvoicePdfData): Promise<Buffer> {
         // ════════════════════════════════════════════════
         // HEADER BAND
         // ════════════════════════════════════════════════
-        doc.rect(0, 0, doc.page.width, 100).fill('#1E3A5F');
+        doc.rect(0, 0, doc.page.width, 100).fill(data.brandColor || '#1E3A5F');
+
+        // Logo from the branding settings, on a white tile so any logo reads
+        let nameX = leftMargin;
+        const logo = decodeImage(data.companyLogo);
+        if (logo) {
+            try {
+                doc.roundedRect(leftMargin, 18, 64, 64, 6).fill('#ffffff');
+                doc.image(logo, leftMargin + 4, 22, { fit: [56, 56], align: 'center', valign: 'center' });
+                nameX = leftMargin + 76;
+            } catch { /* unreadable image: leave it out */ }
+        }
 
         // Company name
         doc.fillColor('#ffffff').fontSize(22).font('Helvetica-Bold')
-            .text(data.companyName, leftMargin, 25);
+            .text(data.companyName, nameX, 25, { width: 340 - nameX });
 
         // Tax Invoice label
-        doc.fontSize(10).font('Helvetica').fillColor('#7CB3D4')
-            .text('TAX INVOICE', leftMargin, 55);
+        doc.fontSize(10).font('Helvetica').fillColor('#d6e4f0')
+            .text('TAX INVOICE', nameX, 55);
 
         // Invoice number + status (right side)
         doc.fontSize(14).font('Helvetica-Bold').fillColor('#ffffff')
@@ -142,11 +163,11 @@ export function generateInvoicePdf(data: InvoicePdfData): Promise<Buffer> {
 
         // GSTIN under header
         if (data.companyGstin) {
-            doc.fontSize(8).font('Helvetica').fillColor('#7CB3D4')
-                .text(`GSTIN: ${data.companyGstin}`, leftMargin, 72);
+            doc.fontSize(8).font('Helvetica').fillColor('#d6e4f0')
+                .text(`GSTIN: ${data.companyGstin}`, nameX, 72);
         }
         if (data.companyPan) {
-            doc.fontSize(8).text(`PAN: ${data.companyPan}`, leftMargin, 84);
+            doc.fontSize(8).text(`PAN: ${data.companyPan}`, nameX, 84);
         }
 
         // ════════════════════════════════════════════════
@@ -424,6 +445,12 @@ export function generateInvoicePdf(data: InvoicePdfData): Promise<Buffer> {
             doc.fontSize(7).font('Helvetica').fillColor('#64748b')
                 .text(data.termsAndConditions, leftMargin, currentY, { width: pageWidth });
             currentY += 20;
+        }
+
+        if (data.invoiceFooter) {
+            doc.fontSize(7).font('Helvetica').fillColor('#64748b')
+                .text(data.invoiceFooter, leftMargin, currentY, { width: pageWidth });
+            currentY += 16;
         }
 
         // ════════════════════════════════════════════════

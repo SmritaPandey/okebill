@@ -40,6 +40,8 @@ model User {
   bankName       String?   @map("bank_name")
   bankBranch     String?   @map("bank_branch")
   upiId          String?   @map("upi_id")
+  tenantId       Int?      @unique @map("tenant_id")
+  tenant         Tenant?   @relation(fields: [tenantId], references: [id], onDelete: SetNull)
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 
@@ -58,6 +60,8 @@ model User {
   otpVerifications OtpVerification[]
   expenses         Expense[]
   creditNotes      CreditNote[]
+  apiKeys          ApiKey[]
+  webhooks         Webhook[]
 
   @@map("users")
 }
@@ -102,6 +106,11 @@ model Proposal {
   total     Decimal   @default(0) @db.Decimal(12, 2)
   validUntil DateTime? @map("valid_until")
   notes     String?
+  publicToken    String?   @unique @map("public_token")
+  signedAt       DateTime? @map("signed_at")
+  signerName     String?   @map("signer_name")
+  signatureImage String?   @map("signature_image") @db.Text
+  signerIp       String?   @map("signer_ip")
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
 
@@ -140,7 +149,7 @@ model Invoice {
   userId          Int       @map("user_id")
   clientId        Int       @map("client_id")
   contractId      Int?      @map("contract_id")
-  invoiceNumber   String    @unique @map("invoice_number")
+  invoiceNumber   String    @map("invoice_number")
   invoiceType     String    @default("tax_invoice") @map("invoice_type") // tax_invoice, proforma, estimate
   status          String    @default("draft")
   items           Json      @default("[]")
@@ -171,6 +180,7 @@ model Invoice {
   contract Contract? @relation(fields: [contractId], references: [id], onDelete: SetNull)
   payments Payment[]
 
+  @@unique([userId, invoiceNumber])
   @@map("invoices")
 }
 
@@ -216,6 +226,7 @@ model Tenant {
   customers    Customer[]
   suppliers    Supplier[]
   transactions Transaction[]
+  owner        User?
 
   @@map("tenants")
 }
@@ -466,7 +477,7 @@ model DeliveryChallan {
   id              Int       @id @default(autoincrement())
   userId          Int       @map("user_id")
   clientId        Int       @map("client_id")
-  challanNumber   String    @unique @map("challan_number")
+  challanNumber   String    @map("challan_number")
   challanType     String    @default("supply") @map("challan_type") // supply, job_work, sample, exhibition
   status          String    @default("draft") // draft, sent, converted, cancelled
   items           Json      @default("[]")
@@ -491,6 +502,7 @@ model DeliveryChallan {
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
+  @@unique([userId, challanNumber])
   @@map("delivery_challans")
 }
 
@@ -573,7 +585,7 @@ model Attendance {
 model StockTransfer {
   id              Int       @id @default(autoincrement())
   userId          Int       @map("user_id")
-  transferNumber  String    @unique @map("transfer_number")
+  transferNumber  String    @map("transfer_number")
   fromOutletId    Int       @map("from_outlet_id")
   toOutletId      Int       @map("to_outlet_id")
   fromOutletName  String    @map("from_outlet_name")
@@ -592,6 +604,7 @@ model StockTransfer {
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
+  @@unique([userId, transferNumber])
   @@map("stock_transfers")
 }
 
@@ -735,4 +748,40 @@ model CreditNote {
 
   @@unique([userId, creditNoteNumber])
   @@map("credit_notes")
+}
+
+
+// ─── Developer access ─────────────────────────────────────
+// API keys are stored as a SHA-256 hash; the full key is shown once.
+model ApiKey {
+  id          Int       @id @default(autoincrement())
+  userId      Int       @map("user_id")
+  name        String
+  prefix      String    // first characters, shown so the key can be recognised
+  keyHash     String    @unique @map("key_hash")
+  lastUsedAt  DateTime? @map("last_used_at")
+  revokedAt   DateTime? @map("revoked_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("api_keys")
+}
+
+model Webhook {
+  id              Int       @id @default(autoincrement())
+  userId          Int       @map("user_id")
+  url             String
+  events          Json      @default("[]")
+  secret          String
+  active          Boolean   @default(true)
+  lastStatus      Int?      @map("last_status")
+  lastError       String?   @map("last_error")
+  lastDeliveredAt DateTime? @map("last_delivered_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("webhooks")
 }

@@ -80,7 +80,8 @@ export function authHeaders(token: string) {
 /**
  * Clean up all test data (run in afterAll)
  */
-export async function cleanupTestData(userIds: number[]) {
+export async function cleanupTestData(ids: (number | undefined | null)[]) {
+    const userIds = ids.filter((id): id is number => typeof id === 'number');
     if (userIds.length === 0) return;
 
     // Delete in order of foreign key dependencies

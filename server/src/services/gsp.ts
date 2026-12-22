@@ -1,54 +1,12 @@
+import crypto from 'crypto';
 /**
  * GST Suvidha Provider (GSP) Service
  * 
- * Integrates with Masters India API for:
- * - E-Invoice generation (IRP)
- * - E-Way Bill generation (NIC)
- * - GSTR-1 data export
- * 
- * For production, set these env vars:
- *   MASTERS_INDIA_API_KEY
- *   MASTERS_INDIA_CLIENT_ID
- *   EINVOICE_USERNAME
- *   EINVOICE_PASSWORD
+ * E-Invoice (IRP) and E-Way Bill (NIC) through a GSP, and the GSTR-1 file.
+ * See the GSP Client section for setup.
  */
 
 // ─── Types ────────────────────────────────────────────────
-export interface EInvoiceRequest {
-    sellerGstin: string;
-    sellerLegalName: string;
-    sellerAddress: string;
-    sellerStateCode: string;
-    buyerGstin: string;
-    buyerLegalName: string;
-    buyerAddress: string;
-    buyerStateCode: string;
-    invoiceNumber: string;
-    invoiceDate: string; // DD/MM/YYYY
-    invoiceType: 'INV' | 'CRN' | 'DBN'; // Invoice / Credit Note / Debit Note
-    supplyType: 'B2B' | 'B2C' | 'SEZWP' | 'SEZWOP' | 'EXPWP' | 'EXPWOP';
-    items: Array<{
-        description: string;
-        hsnCode: string;
-        quantity: number;
-        unit: string;
-        unitPrice: number;
-        totalAmount: number;
-        taxRate: number; // e.g. 18
-        cgstAmount: number;
-        sgstAmount: number;
-        igstAmount: number;
-    }>;
-    totalValue: number;
-    totalTaxableValue: number;
-    totalCgst: number;
-    totalSgst: number;
-    totalIgst: number;
-    totalInvoiceValue: number;
-    placeOfSupply: string; // 2-digit state code
-    reverseCharge: boolean;
-}
-
 export interface EInvoiceResponse {
     success: boolean;
     irn?: string;
@@ -60,43 +18,6 @@ export interface EInvoiceResponse {
     errorCode?: string;
 }
 
-export interface EWayBillRequest {
-    supplyType: 'O' | 'I'; // Outward / Inward
-    subSupplyType: number; // 1=Supply, 2=Import, 3=Export, etc.
-    docType: 'INV' | 'BIL' | 'BOE' | 'CHL';
-    docNo: string;
-    docDate: string; // DD/MM/YYYY
-    fromGstin: string;
-    fromStateCode: string;
-    fromAddress: string;
-    fromPincode: string;
-    toGstin: string;
-    toStateCode: string;
-    toAddress: string;
-    toPincode: string;
-    totalValue: number;
-    cgstValue: number;
-    sgstValue: number;
-    igstValue: number;
-    cessValue: number;
-    transportMode: number; // 1=Road, 2=Rail, 3=Air, 4=Ship
-    vehicleNo?: string;
-    transporterId?: string;
-    transporterName?: string;
-    transDocNo?: string;
-    transDocDate?: string;
-    items: Array<{
-        productName: string;
-        hsnCode: string;
-        quantity: number;
-        unit: string;
-        taxableAmount: number;
-        cgstRate: number;
-        sgstRate: number;
-        igstRate: number;
-    }>;
-}
-
 export interface EWayBillResponse {
     success: boolean;
     ewayBillNo?: string;
@@ -106,317 +27,167 @@ export interface EWayBillResponse {
 }
 
 // ─── GSP Client ───────────────────────────────────────────
-// Supports multiple providers:
-//   1. Masters India (MASTERS_INDIA_API_KEY) - Paid GSP
-//   2. NIC Sandbox Direct (NIC_EINVOICE_USERNAME / NIC_EINVOICE_PASSWORD) - Free sandbox
-//   3. Adaequare (ADAEQUARE_API_KEY) - Alternative GSP
-//   4. ClearTax (CLEARTAX_API_KEY) - Alternative GSP
+// Talks to the government e-invoice (IRP) and e-way bill systems through
+// Sandbox by Quicko (sandbox.co.in), a developer API that routes calls via a
+// licensed GSP. The platform keys are OkeBill's own (server env). Each
+// business signs in with its own portal API username and password, created
+// on the e-invoice and e-way bill portals under "For GSP".
+//
+//   SANDBOX_API_KEY, SANDBOX_API_SECRET   platform keys from the Sandbox console
+//   SANDBOX_API_HOST                       defaults to https://api.sandbox.co.in
+//                                          (use the test host with test keys)
+//
+// Without keys, nothing is sent: outside production sample numbers are
+// returned so the screens can be tried, and in production a clear error.
 
-type GspProvider = 'masters_india' | 'nic_sandbox' | 'adaequare' | 'cleartax' | 'none';
+export interface PortalLogin { username: string; password: string; gstin: string }
+type Kind = 'einv' | 'ewb';
+
+const NEED_LOGIN = (what: string) => `Add your ${what} API username and password in Settings > GST first.`;
+const NOT_CONNECTED = 'Automatic e-invoices and e-way bills are not switched on yet. You can download the file and upload it on the government portal for free.';
 
 class GspService {
-    private apiKey: string | undefined;
-    private clientId: string | undefined;
-    private provider: GspProvider;
-    private baseUrl: string;
-
-    // NIC Sandbox credentials (free for testing)
-    private nicUsername: string | undefined;
-    private nicPassword: string | undefined;
-    private nicGstin: string | undefined;
-
-    constructor() {
-        this.apiKey = process.env.MASTERS_INDIA_API_KEY;
-        this.clientId = process.env.MASTERS_INDIA_CLIENT_ID;
-        this.nicUsername = process.env.NIC_EINVOICE_USERNAME;
-        this.nicPassword = process.env.NIC_EINVOICE_PASSWORD;
-        this.nicGstin = process.env.NIC_EINVOICE_GSTIN;
-
-        // Determine active provider
-        if (this.apiKey) {
-            this.provider = 'masters_india';
-            this.baseUrl = 'https://commonapi.mastersindia.co';
-        } else if (process.env.ADAEQUARE_API_KEY) {
-            this.provider = 'adaequare';
-            this.baseUrl = 'https://api.adaequare.com';
-            this.apiKey = process.env.ADAEQUARE_API_KEY;
-        } else if (process.env.CLEARTAX_API_KEY) {
-            this.provider = 'cleartax';
-            this.baseUrl = 'https://api.clear.in/einv';
-            this.apiKey = process.env.CLEARTAX_API_KEY;
-        } else if (this.nicUsername && this.nicPassword) {
-            this.provider = 'nic_sandbox';
-            this.baseUrl = 'https://einv-apisandbox.nic.in';
-        } else {
-            this.provider = 'none';
-            this.baseUrl = '';
-        }
-
-        if (this.provider !== 'none') {
-            console.log(`[GSP] Active provider: ${this.provider} (${this.baseUrl})`);
-        }
-    }
+    private host = (process.env.SANDBOX_API_HOST || 'https://api.sandbox.co.in').replace(/\/$/, '');
+    private platformToken: { value: string; until: number } | null = null;
+    private portalTokens = new Map<string, { value: string; until: number }>();
 
     isConfigured(): boolean {
-        return this.provider !== 'none';
+        return Boolean(process.env.SANDBOX_API_KEY && process.env.SANDBOX_API_SECRET);
     }
 
     getProvider(): string {
-        return this.provider;
+        return this.isConfigured() ? 'sandbox' : 'none';
     }
 
-    private async makeRequest(endpoint: string, method: string = 'GET', body?: any): Promise<any> {
-        if (!this.apiKey) {
-            return { success: false, error: 'GSP API key not configured. Set MASTERS_INDIA_API_KEY in .env' };
+    /** Test IRNs/e-way bills are only ever made outside production. */
+    private mockAllowed(): boolean {
+        return process.env.NODE_ENV !== 'production';
+    }
+
+    private async call(path: string, method: string, headers: Record<string, string>, body?: any): Promise<{ status: number; json: any }> {
+        const resp = await fetch(`${this.host}${path}`, {
+            method,
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'x-api-key': String(process.env.SANDBOX_API_KEY), 'x-api-version': '1.0.0', ...headers },
+            body: body !== undefined ? JSON.stringify(body) : undefined,
+            signal: AbortSignal.timeout(30000),
+        });
+        const text = await resp.text();
+        let json: any;
+        try { json = JSON.parse(text); } catch { json = { message: text.slice(0, 300) }; }
+        return { status: resp.status, json };
+    }
+
+    private async platform(): Promise<string> {
+        if (this.platformToken && this.platformToken.until > Date.now()) return this.platformToken.value;
+        const { status, json } = await this.call('/authenticate', 'POST', { 'x-api-secret': String(process.env.SANDBOX_API_SECRET) });
+        const token = json?.data?.access_token || json?.access_token;
+        if (status >= 400 || !token) throw new Error(`GSP sign-in failed: ${json?.message || status}`);
+        this.platformToken = { value: token, until: Date.now() + 20 * 3600 * 1000 };
+        return token;
+    }
+
+    /** Signs the business in to the IRP or e-way bill system; tokens are kept for 5 h 45 min. */
+    private async portal(kind: Kind, login: PortalLogin, force = false): Promise<string> {
+        const key = `${kind}:${login.gstin}:${login.username}:${crypto.createHash('sha256').update(login.password).digest('hex').slice(0, 16)}`;
+        const cached = this.portalTokens.get(key);
+        if (!force && cached && cached.until > Date.now()) return cached.value;
+        const path = kind === 'einv' ? '/gst/compliance/e-invoice/tax-payer/authenticate?force=true' : '/gst/compliance/e-way-bill/tax-payer/authenticate';
+        const { status, json } = await this.call(path, 'POST', { authorization: await this.platform() }, { username: login.username, password: login.password, gstin: login.gstin });
+        const token = json?.data?.access_token || json?.data?.data?.access_token || json?.access_token || json?.data?.AuthToken;
+        if (status >= 400 || !token) throw new Error(this.errorText(json) || 'The portal did not accept the API username and password');
+        this.portalTokens.set(key, { value: token, until: Date.now() + (5 * 60 + 45) * 60 * 1000 });
+        return token;
+    }
+
+    private errorText(json: any): string {
+        const d = json?.data ?? json;
+        const errs = d?.error ?? d?.ErrorDetails ?? d?.errors;
+        if (Array.isArray(errs) && errs.length) return errs.map((e: any) => `${e.ErrorCode || e.error_cd || e.code || ''} ${e.ErrorMessage || e.message || ''}`.trim()).join('; ');
+        if (errs && typeof errs === 'object') return [errs.error_cd || errs.errorCodes, errs.message].filter(Boolean).join(' ');
+        return String(json?.message || d?.message || '');
+    }
+
+    /** Runs a portal call, signing in again once if the token has expired. */
+    private async withPortal(kind: Kind, login: PortalLogin, run: (token: string) => Promise<{ status: number; json: any }>) {
+        let r = await run(await this.portal(kind, login));
+        if (r.status === 401 || /token|auth/i.test(this.errorText(r.json)) && r.status >= 400) {
+            r = await run(await this.portal(kind, login, true));
         }
+        return r;
+    }
 
-        const headers: Record<string, string> = {
-            'Accept': 'application/json',
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${this.apiKey}`,
-            'User-Agent': 'OkeBill/1.0',
-        };
-        if (this.clientId) headers['client_id'] = this.clientId;
-
+    // ─── E-Invoice (IRP) ─────────────────────────────────
+    async generateEInvoice(login: PortalLogin | null, payload: any): Promise<EInvoiceResponse> {
+        if (this.isConfigured() && !login) return { success: false, error: NEED_LOGIN('e-invoice'), errorCode: 'PORTAL_LOGIN_MISSING' };
+        if (!this.isConfigured() || !login) {
+            if (!this.mockAllowed()) return { success: false, error: NOT_CONNECTED, errorCode: 'GSP_NOT_CONFIGURED' };
+            const irn = `TEST${Date.now().toString(16).toUpperCase()}${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+            return { success: true, irn, ackNo: `TEST${Date.now()}`, ackDate: new Date().toISOString(), test: true } as any;
+        }
         try {
-            const response = await fetch(`${this.baseUrl}${endpoint}`, {
-                method,
-                headers,
-                body: body ? JSON.stringify(body) : undefined,
-                signal: AbortSignal.timeout(30000),
-            });
-
-            const data = await response.json();
-            return data;
+            const r = await this.withPortal('einv', login, (t) => this.call('/gst/compliance/e-invoice/tax-payer/invoice', 'POST', { authorization: t }, payload));
+            const d = r.json?.data?.data ?? r.json?.data ?? {};
+            if (d.Irn) {
+                return { success: true, irn: d.Irn, ackNo: String(d.AckNo ?? ''), ackDate: d.AckDt, signedInvoice: d.SignedInvoice, qrCode: d.SignedQRCode };
+            }
+            return { success: false, error: this.errorText(r.json) || 'The e-invoice system did not return an IRN', errorCode: String(r.status) };
         } catch (err: any) {
-            console.error(`GSP API error (${endpoint}):`, err.message);
             return { success: false, error: err.message };
         }
     }
 
-    // ─── E-Invoice (IRP) ─────────────────────────────────
-    async generateEInvoice(request: EInvoiceRequest): Promise<EInvoiceResponse> {
-        if (!this.isConfigured()) {
-            // Dev mode: Generate mock IRN
-            const mockIrn = `DEV${Date.now().toString(16).toUpperCase()}${Math.random().toString(36).substring(2, 10).toUpperCase()}`;
-            return {
-                success: true,
-                irn: mockIrn,
-                ackNo: String(Math.floor(100000000000 + Math.random() * 900000000000)),
-                ackDate: new Date().toISOString().split('T')[0],
-                qrCode: `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(JSON.stringify({
-                    irn: mockIrn,
-                    invoiceNo: request.invoiceNumber,
-                    sellerGstin: request.sellerGstin,
-                    buyerGstin: request.buyerGstin,
-                    totalValue: request.totalInvoiceValue,
-                    date: request.invoiceDate,
-                }))}`,
-            };
+    async cancelEInvoice(login: PortalLogin | null, irn: string, reason: string, remark: string): Promise<{ success: boolean; error?: string }> {
+        if (this.isConfigured() && !login) return { success: false, error: NEED_LOGIN('portal') };
+        if (!this.isConfigured() || !login) return this.mockAllowed() ? { success: true } : { success: false, error: NOT_CONNECTED };
+        try {
+            const r = await this.withPortal('einv', login, (t) => this.call(`/gst/compliance/e-invoice/tax-payer/invoice/${encodeURIComponent(irn)}/cancel`, 'POST', { authorization: t }, { Irn: irn, CnlRsn: reason, CnlRem: remark }));
+            const d = r.json?.data?.data ?? r.json?.data ?? {};
+            return d.Irn || d.CancelDate ? { success: true } : { success: false, error: this.errorText(r.json) || 'The cancellation was not accepted' };
+        } catch (err: any) {
+            return { success: false, error: err.message };
         }
-
-        // Production: Call Masters India E-Invoice API
-        const payload = {
-            Version: '1.1',
-            TranDtls: {
-                TaxSch: 'GST',
-                SupTyp: request.supplyType,
-                RegRev: request.reverseCharge ? 'Y' : 'N',
-            },
-            DocDtls: {
-                Typ: request.invoiceType,
-                No: request.invoiceNumber,
-                Dt: request.invoiceDate,
-            },
-            SellerDtls: {
-                Gstin: request.sellerGstin,
-                LglNm: request.sellerLegalName,
-                Addr1: request.sellerAddress.substring(0, 100),
-                Loc: request.sellerAddress.substring(0, 50),
-                Pin: 0, // Will need pincode
-                Stcd: request.sellerStateCode,
-            },
-            BuyerDtls: {
-                Gstin: request.buyerGstin,
-                LglNm: request.buyerLegalName,
-                Addr1: request.buyerAddress.substring(0, 100),
-                Loc: request.buyerAddress.substring(0, 50),
-                Pin: 0,
-                Stcd: request.buyerStateCode,
-                Pos: request.placeOfSupply,
-            },
-            ItemList: request.items.map((item, i) => ({
-                SlNo: String(i + 1),
-                PrdDesc: item.description,
-                IsServc: 'N',
-                HsnCd: item.hsnCode,
-                Qty: item.quantity,
-                Unit: item.unit || 'NOS',
-                UnitPrice: item.unitPrice,
-                TotAmt: item.totalAmount,
-                AssAmt: item.totalAmount,
-                GstRt: item.taxRate,
-                CgstAmt: item.cgstAmount,
-                SgstAmt: item.sgstAmount,
-                IgstAmt: item.igstAmount,
-                TotItemVal: item.totalAmount + item.cgstAmount + item.sgstAmount + item.igstAmount,
-            })),
-            ValDtls: {
-                AssVal: request.totalTaxableValue,
-                CgstVal: request.totalCgst,
-                SgstVal: request.totalSgst,
-                IgstVal: request.totalIgst,
-                TotInvVal: request.totalInvoiceValue,
-            },
-        };
-
-        const result = await this.makeRequest('/einvoice/type/generate/json', 'POST', payload);
-
-        if (result?.data?.Irn || result?.result?.Irn) {
-            const d = result.data || result.result;
-            return {
-                success: true,
-                irn: d.Irn,
-                ackNo: d.AckNo,
-                ackDate: d.AckDt,
-                signedInvoice: d.SignedInvoice,
-                qrCode: d.SignedQRCode || d.QRCode,
-            };
-        }
-
-        return {
-            success: false,
-            error: result?.error?.message || result?.message || 'E-Invoice generation failed',
-            errorCode: result?.error?.errorCode,
-        };
-    }
-
-    async cancelEInvoice(irn: string, reason: string, remark: string): Promise<{ success: boolean; error?: string }> {
-        if (!this.isConfigured()) return { success: true };
-
-        const result = await this.makeRequest('/einvoice/type/cancel/json', 'POST', {
-            Irn: irn,
-            CnlRsn: reason, // '1'=Duplicate, '2'=Data entry mistake, '3'=Order cancelled, '4'=Others
-            CnlRem: remark,
-        });
-
-        return {
-            success: !!(result?.data?.Irn || result?.success),
-            error: result?.error?.message || result?.message,
-        };
     }
 
     // ─── E-Way Bill (NIC) ────────────────────────────────
-    async generateEWayBill(request: EWayBillRequest): Promise<EWayBillResponse> {
-        if (!this.isConfigured()) {
-            // Dev mode: Generate mock E-Way Bill
-            const ewbNo = `DEV${String(Math.floor(100000000000 + Math.random() * 900000000000))}`;
+    async generateEWayBill(login: PortalLogin | null, payload: any): Promise<EWayBillResponse> {
+        if (this.isConfigured() && !login) return { success: false, error: NEED_LOGIN('e-way bill') };
+        if (!this.isConfigured() || !login) {
+            if (!this.mockAllowed()) return { success: false, error: NOT_CONNECTED };
             const now = new Date();
-            const validUpto = new Date(now.getTime() + (request.totalValue > 100000 ? 15 : 1) * 24 * 60 * 60 * 1000);
-            return {
-                success: true,
-                ewayBillNo: ewbNo,
-                ewayBillDate: now.toISOString(),
-                validUpto: validUpto.toISOString(),
-            };
+            return { success: true, ewayBillNo: `TEST${String(Math.floor(1e11 + Math.random() * 9e11))}`, ewayBillDate: now.toISOString(), validUpto: new Date(now.getTime() + 86400000).toISOString(), test: true } as any;
         }
-
-        const TRANSPORT_MODES: Record<string, number> = {
-            road: 1, rail: 2, air: 3, ship: 4,
-        };
-
-        const payload = {
-            supplyType: request.supplyType,
-            subSupplyType: request.subSupplyType || 1,
-            docType: request.docType,
-            docNo: request.docNo,
-            docDate: request.docDate,
-            fromGstin: request.fromGstin,
-            fromTrdName: '',
-            fromAddr1: request.fromAddress.substring(0, 120),
-            fromStateCode: Number(request.fromStateCode),
-            fromPincode: Number(request.fromPincode),
-            toGstin: request.toGstin,
-            toTrdName: '',
-            toAddr1: request.toAddress.substring(0, 120),
-            toStateCode: Number(request.toStateCode),
-            toPincode: Number(request.toPincode),
-            totalValue: request.totalValue,
-            cgstValue: request.cgstValue,
-            sgstValue: request.sgstValue,
-            igstValue: request.igstValue,
-            cessValue: request.cessValue || 0,
-            transMode: request.transportMode,
-            vehicleNo: request.vehicleNo,
-            transDocNo: request.transDocNo,
-            transDocDate: request.transDocDate,
-            transporterId: request.transporterId,
-            transporterName: request.transporterName,
-            itemList: request.items.map((item, i) => ({
-                productName: item.productName,
-                productDesc: item.productName,
-                hsnCode: item.hsnCode,
-                quantity: item.quantity,
-                qtyUnit: item.unit || 'NOS',
-                taxableAmount: item.taxableAmount,
-                cgstRate: item.cgstRate,
-                sgstRate: item.sgstRate,
-                igstRate: item.igstRate,
-            })),
-        };
-
-        const result = await this.makeRequest('/ewayapi/generate', 'POST', payload);
-
-        if (result?.data?.ewayBillNo || result?.ewayBillNo) {
-            const d = result.data || result;
-            return {
-                success: true,
-                ewayBillNo: d.ewayBillNo,
-                ewayBillDate: d.ewayBillDate,
-                validUpto: d.validUpto,
-            };
+        try {
+            const r = await this.withPortal('ewb', login, (t) => this.call('/gst/compliance/e-way-bill/consignor/bill', 'POST', { authorization: t }, payload));
+            const d = r.json?.data?.data ?? r.json?.data ?? {};
+            if (d.ewayBillNo) return { success: true, ewayBillNo: String(d.ewayBillNo), ewayBillDate: d.ewayBillDate, validUpto: d.validUpto };
+            return { success: false, error: this.errorText(r.json) || 'The e-way bill system did not return a number' };
+        } catch (err: any) {
+            return { success: false, error: err.message };
         }
-
-        return {
-            success: false,
-            error: result?.error?.message || result?.message || 'E-Way Bill generation failed',
-        };
     }
 
-    async cancelEWayBill(ewbNo: string, reason: number, remark: string): Promise<{ success: boolean; error?: string }> {
-        if (!this.isConfigured()) return { success: true };
-
-        const result = await this.makeRequest('/ewayapi/cancel', 'POST', {
-            ewbNo,
-            cancelRsnCode: reason, // 1=Duplicate, 2=Data entry error, 3=Order cancelled, 4=Others
-            cancelRmrk: remark,
-        });
-
-        return {
-            success: !!(result?.data || result?.success),
-            error: result?.error?.message || result?.message,
-        };
+    async cancelEWayBill(login: PortalLogin | null, ewbNo: string, reason: number, remark: string): Promise<{ success: boolean; error?: string }> {
+        if (this.isConfigured() && !login) return { success: false, error: NEED_LOGIN('portal') };
+        if (!this.isConfigured() || !login) return this.mockAllowed() ? { success: true } : { success: false, error: NOT_CONNECTED };
+        try {
+            const r = await this.withPortal('ewb', login, (t) => this.call(`/gst/compliance/e-way-bill/consignor/bill/${encodeURIComponent(ewbNo)}/cancel`, 'POST', { authorization: t }, { ewbNo: Number(ewbNo), cancelRsnCode: reason, cancelRmrk: remark }));
+            const d = r.json?.data?.data ?? r.json?.data ?? {};
+            return d.ewayBillNo || d.cancelDate ? { success: true } : { success: false, error: this.errorText(r.json) || 'The cancellation was not accepted' };
+        } catch (err: any) {
+            return { success: false, error: err.message };
+        }
     }
 
-    async updateEWayBillVehicle(ewbNo: string, vehicleNo: string, transportMode: number, reason: number = 1): Promise<{ success: boolean; error?: string }> {
-        if (!this.isConfigured()) return { success: true };
-
-        const result = await this.makeRequest('/ewayapi/vehewb', 'POST', {
-            ewbNo,
-            vehicleNo,
-            fromPlace: '',
-            fromState: 0,
-            reasonCode: reason, // 1=Due to break down, 2=Due to transshipment, 3=Others, 4=First time
-            reasonRem: 'Vehicle update',
-            transDocNo: '',
-            transDocDate: '',
-            transMode: transportMode,
-        });
-
-        return {
-            success: !!(result?.data || result?.success),
-            error: result?.error?.message || result?.message,
-        };
+    async updateEWayBillVehicle(login: PortalLogin | null, ewbNo: string, update: { vehicleNo: string; transMode: string; fromPlace: string; fromState: number; reasonCode: string; reasonRem: string }): Promise<{ success: boolean; error?: string }> {
+        if (this.isConfigured() && !login) return { success: false, error: NEED_LOGIN('portal') };
+        if (!this.isConfigured() || !login) return this.mockAllowed() ? { success: true } : { success: false, error: NOT_CONNECTED };
+        try {
+            const r = await this.withPortal('ewb', login, (t) => this.call(`/gst/compliance/e-way-bill/consignor/bill/${encodeURIComponent(ewbNo)}/vehicle`, 'PUT', { authorization: t }, { ewbNo: Number(ewbNo), ...update }));
+            const d = r.json?.data?.data ?? r.json?.data ?? {};
+            return d.vehUpdDate || d.validUpto ? { success: true } : { success: false, error: this.errorText(r.json) || 'The vehicle update was not accepted' };
+        } catch (err: any) {
+            return { success: false, error: err.message };
+        }
     }
 
     // ─── GSTR-1 Export ───────────────────────────────────

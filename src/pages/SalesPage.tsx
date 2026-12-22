@@ -288,6 +288,7 @@ export function SalesPage() {
               }
             </p>
           </div>
+        )}
         {/* POS Bill Receipt Dialog */}
         <PosReceiptModal
           isOpen={isReceiptOpen}

@@ -13,6 +13,7 @@ import { analyticsApi } from "@/lib/api-client";
 import { useDashboardStats } from "@/hooks/useDashboardStats";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
+import { GstReturnsCard } from "@/components/reports/GstReturnsCard";
 
 export function ReportsPage() {
   const { user } = useAuth();
@@ -613,6 +614,8 @@ export function ReportsPage() {
             );
           })}
         </div>
+
+        <GstReturnsCard />
 
         {/* Report Configuration */}
         <Card className="rounded-2xl border-zinc-200">

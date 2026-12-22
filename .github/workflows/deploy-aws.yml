@@ -1,0 +1,71 @@
+name: Deploy API to AWS
+
+# Deploys the OkeBill API to the AWS Lightsail server over SSH. The server
+# holds the production settings (deploy/aws/.env); nothing secret but the SSH
+# key travels from GitHub.
+#
+# Off until you switch it on: it runs on a merge to main only when the
+# repository variable AWS_DEPLOY_ENABLED is "true", and can always be run by
+# hand from the Actions tab. Needs:
+#   secret   AWS_SSH_KEY   private key that can ssh to the server
+#   variable AWS_HOST      the server's static IP or host name
+#   variable AWS_USER      optional, defaults to ubuntu
+on:
+  push:
+    branches: [main]
+    paths: ['server/**', 'Dockerfile', 'deploy/aws/**', 'scripts/deploy-aws.sh']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to deploy
+        default: origin/main
+
+concurrency:
+  group: deploy-aws
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || vars.AWS_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SSH_KEY: ${{ secrets.AWS_SSH_KEY }}
+      HOST: ${{ vars.AWS_HOST }}
+      USER_NAME: ${{ vars.AWS_USER || 'ubuntu' }}
+      REF: ${{ github.event.inputs.ref || 'origin/main' }}
+    steps:
+      - name: Check settings
+        run: |
+          if [ -z "$SSH_KEY" ] || [ -z "$HOST" ]; then
+            echo "::error::Add the AWS_SSH_KEY secret and the AWS_HOST variable first."
+            exit 1
+          fi
+          case "$REF" in
+            *[!A-Za-z0-9._/-]*) echo "::error::ref has characters that are not allowed"; exit 1;;
+          esac
+
+      - name: Deploy over SSH
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          SSH="ssh -i $HOME/.ssh/deploy_key -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=6 $USER_NAME@$HOST"
+          # Run detached and poll, so a dropped connection cannot kill the build.
+          $SSH "cd ~/okebill && rm -f ~/deploy.done && setsid nohup sh -c './scripts/deploy-aws.sh $REF > ~/deploy.log 2>&1; echo \$? > ~/deploy.done' >/dev/null 2>&1 < /dev/null &"
+          for i in $(seq 1 75); do
+            sleep 20
+            CODE=$($SSH "cat ~/deploy.done 2>/dev/null" || true)
+            if [ -n "$CODE" ]; then
+              $SSH "tail -40 ~/deploy.log" || true
+              exit "$CODE"
+            fi
+          done
+          echo "::error::Deploy did not finish in 25 minutes"
+          $SSH "tail -60 ~/deploy.log" || true
+          exit 1
+
+      - name: Remove key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

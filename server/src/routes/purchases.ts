@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { ensureTenantForUser } from '../lib/tenant';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 
 const router = Router();
@@ -57,6 +58,13 @@ router.post('/', async (req: AuthRequest, res) => {
         }
         if (!invoiceNumber) {
             res.status(400).json({ message: 'Invoice number is required' }); return;
+        }
+
+        if (supplierId) {
+            const { tenantId } = await ensureTenantForUser(req.userId!);
+            if (!(await prisma.supplier.findFirst({ where: { id: Number(supplierId), tenantId }, select: { id: true } }))) {
+                res.status(400).json({ message: 'Choose one of your suppliers' }); return;
+            }
         }
 
         // Auto-detect supply type
@@ -157,10 +165,12 @@ router.patch('/:id/status', async (req: AuthRequest, res) => {
         const data: any = { status };
         if (status === 'received') data.receivedDate = new Date();
 
-        const purchase = await prisma.purchaseInvoice.update({
-            where: { id: Number(req.params.id) },
+        const r = await prisma.purchaseInvoice.updateMany({
+            where: { id: Number(req.params.id), userId: req.userId },
             data,
         });
+        if (r.count === 0) { res.status(404).json({ message: 'Purchase invoice not found' }); return; }
+        const purchase = await prisma.purchaseInvoice.findUnique({ where: { id: Number(req.params.id) } });
         res.json(purchase);
     } catch (err: any) {
         res.status(500).json({ message: err.message });

@@ -90,6 +90,9 @@ async function apiCall<T>(path: string, options: RequestInit = {}, _isRetry = fa
         try {
             const parsed = JSON.parse(errorBody);
             message = parsed.message || parsed.error || message;
+            if (Array.isArray(parsed.problems) && parsed.problems.length) {
+                message = `${message}: ${parsed.problems.join('; ')}`;
+            }
         } catch {
             if (errorBody) message = errorBody;
         }
@@ -193,6 +196,21 @@ export interface Proposal {
     updatedAt: string;
 }
 
+export interface PublicProposal {
+    id: number;
+    title: string;
+    status: string;
+    items: any[];
+    total: number;
+    validUntil?: string | null;
+    notes?: string | null;
+    createdAt: string;
+    signedAt?: string | null;
+    signerName?: string | null;
+    client: { name: string } | null;
+    company: { name: string; gstin?: string | null } | null;
+}
+
 export const proposalsApi = {
     list: (params?: { clientId?: number; status?: string; limit?: number; offset?: number }) =>
         apiCall<{ proposals: Proposal[]; total: number }>(`/proposals${buildQueryString(params || {})}`),
@@ -211,8 +229,17 @@ export const proposalsApi = {
     delete: (id: number) =>
         apiCall<void>(`/proposals/${id}`, { method: 'DELETE' }),
 
-    getPublic: (id: number) =>
-        apiCall<Proposal>(`/proposals/${id}/public`, { method: 'GET' }),
+    getPublic: (token: string) =>
+        apiCall<PublicProposal>(`/proposals/public/${encodeURIComponent(token)}`, { method: 'GET' }),
+
+    acceptPublic: (token: string, data: { signerName: string; signature: string }) =>
+        apiCall<PublicProposal>(`/proposals/public/${encodeURIComponent(token)}/accept`, { method: 'POST', body: JSON.stringify(data) }),
+
+    declinePublic: (token: string) =>
+        apiCall<PublicProposal>(`/proposals/public/${encodeURIComponent(token)}/decline`, { method: 'POST' }),
+
+    share: (id: number) =>
+        apiCall<{ token: string; path: string }>(`/proposals/${id}/share`, { method: 'POST' }),
 
     generateHTML: (proposalId: number, userId: number) =>
         apiCall<{ html: string }>(`/proposals/${proposalId}/generate-html`, { method: 'POST', body: JSON.stringify({ userId }) }),
@@ -584,7 +611,14 @@ export interface Tenant {
     updatedAt: string;
 }
 
+export interface Branch { id: number; name: string; code: string; type: string; status: string }
+
 export const tenantsApi = {
+    me: () => apiCall<Tenant & { outlets: Branch[]; defaultOutletId: number }>('/tenants/me'),
+    addBranch: (data: { name: string; code: string; type?: string }) =>
+        apiCall<Branch>('/tenants/outlets', { method: 'POST', body: JSON.stringify(data) }),
+    updateBranch: (id: number, data: Partial<Pick<Branch, 'name' | 'type' | 'status'>>) =>
+        apiCall<Branch>(`/tenants/outlets/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
     get: (id: number) => apiCall<Tenant>(`/tenants/${id}`),
     create: (data: Partial<Tenant>) => apiCall<Tenant>('/tenants', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: number, data: Partial<Tenant>) => apiCall<Tenant>(`/tenants/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
@@ -875,6 +909,9 @@ export const recurringInvoicesApi = {
         apiCall<RecurringInvoiceItem>(`/recurring-invoices/${id}/toggle`, { method: 'PATCH' }),
 
     delete: (id: number) => apiCall<void>(`/recurring-invoices/${id}`, { method: 'DELETE' }),
+
+    generateNow: (id: number) =>
+        apiCall<{ invoiceNumber: string }>(`/recurring-invoices/${id}/generate-now`, { method: 'POST' }),
 };
 
 // ─── Subscription Service ──────────────────────────────────
@@ -902,6 +939,62 @@ export const gstApi = {
 
     cancelEWayBill: (ewbNo: string, data: { reason: string }) =>
         apiCall<any>(`/gst/eway-bill/${ewbNo}/cancel`, { method: 'POST', body: JSON.stringify(data) }),
+
+    exportGstr1: (month: number, year: number) =>
+        apiCall<any>(`/gst/gstr1/export?month=${month}&year=${year}`),
+
+    exportGstr3b: (month: number, year: number) =>
+        apiCall<any>(`/gst/gstr3b/export?month=${month}&year=${year}`),
+
+    generateEInvoice: (invoiceId: number | string) =>
+        apiCall<any>('/gst/e-invoice/generate', { method: 'POST', body: JSON.stringify({ invoiceId: Number(invoiceId) }) }),
+
+    /** File for the free IRP bulk upload (einvoice1.gst.gov.in). Saves it to the user's computer. */
+    downloadEInvoiceJson: async (invoiceId: number | string, invoiceNumber: string) => {
+        const data = await apiCall<any>(`/gst/e-invoice/${Number(invoiceId)}/json`);
+        saveJsonFile(data, `e-invoice-${invoiceNumber}.json`);
+    },
+
+    /** File for the e-way bill portal's "Generate Bulk" (ewaybillgst.gov.in). */
+    downloadEWayBillJson: async (invoiceId: number | string, invoiceNumber: string, transport: { distanceKm?: string | number; vehicleNo?: string; transportMode?: string; transporterGstin?: string; transporterName?: string }) => {
+        const q = new URLSearchParams();
+        Object.entries(transport).forEach(([k, v]) => { if (v !== undefined && v !== null && String(v) !== '') q.set(k, String(v)); });
+        const data = await apiCall<any>(`/gst/eway-bill/${Number(invoiceId)}/json?${q.toString()}`);
+        saveJsonFile(data, `e-way-bill-${invoiceNumber}.json`);
+    },
+
+    getCredentials: () => apiCall<{ eInvoice: { username: string; savedAt: string } | null; eWayBill: { username: string; savedAt: string } | null; gspConnected: boolean }>('/gst/credentials'),
+
+    saveCredentials: (kind: 'einv' | 'ewb', username: string, password: string) =>
+        apiCall<{ success: boolean; saved: boolean }>('/gst/credentials', { method: 'PUT', body: JSON.stringify({ kind, username, password }) }),
+};
+
+function saveJsonFile(data: unknown, filename: string) {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename.replace(/[^\w.-]/g, '_');
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ─── Developer access (API keys and webhooks) ──────────────
+export interface ApiKeyRow { id: number; name: string; prefix: string; lastUsedAt: string | null; createdAt: string }
+export interface WebhookRow { id: number; url: string; events: string[]; active: boolean; lastStatus: number | null; lastError: string | null; lastDeliveredAt: string | null; createdAt: string }
+
+export const developerApi = {
+    listKeys: () => apiCall<ApiKeyRow[]>('/developer/api-keys'),
+    createKey: (name: string) => apiCall<ApiKeyRow & { key: string }>('/developer/api-keys', { method: 'POST', body: JSON.stringify({ name }) }),
+    revokeKey: (id: number) => apiCall<any>(`/developer/api-keys/${id}`, { method: 'DELETE' }),
+    events: () => apiCall<string[]>('/developer/webhooks/events'),
+    listWebhooks: () => apiCall<WebhookRow[]>('/developer/webhooks'),
+    createWebhook: (url: string, events: string[]) => apiCall<WebhookRow & { secret: string }>('/developer/webhooks', { method: 'POST', body: JSON.stringify({ url, events }) }),
+    updateWebhook: (id: number, data: Partial<Pick<WebhookRow, 'url' | 'events' | 'active'>>) => apiCall<any>(`/developer/webhooks/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    deleteWebhook: (id: number) => apiCall<any>(`/developer/webhooks/${id}`, { method: 'DELETE' }),
+    testWebhook: (id: number) => apiCall<{ delivered: boolean; status: number | null; error?: string }>(`/developer/webhooks/${id}/test`, { method: 'POST' }),
 };
 
 export default backend;

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { emitWebhook } from '../services/webhooks';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { SUBSCRIPTION_PLANS } from '../lib/payg';
 
@@ -77,7 +78,10 @@ router.post('/', async (req: AuthRequest, res) => {
             }
         }
 
-        const client = await prisma.client.create({ data: { ...req.body, userId: req.userId! } });
+        const { id: _id, userId: _uid, createdAt: _c, updatedAt: _u, ...createData } = req.body || {};
+        if (!createData.name || !createData.contactEmail) { res.status(400).json({ message: 'Client name and email are required' }); return; }
+        const client = await prisma.client.create({ data: { ...createData, userId: req.userId! } });
+        emitWebhook(req.userId, 'client.created', { id: client.id, name: client.name, contactEmail: client.contactEmail, gstin: client.gstin ?? null, createdAt: client.createdAt });
         res.status(201).json(client);
     } catch (err: any) {
         res.status(500).json({ message: err.message });
@@ -87,7 +91,8 @@ router.post('/', async (req: AuthRequest, res) => {
 // PUT /clients/:id
 router.put('/:id', async (req: AuthRequest, res) => {
     try {
-        const client = await prisma.client.updateMany({ where: { id: Number(req.params.id), userId: req.userId }, data: req.body });
+        const { id: _id, userId: _uid, createdAt: _c, updatedAt: _u, ...updateData } = req.body || {};
+        const client = await prisma.client.updateMany({ where: { id: Number(req.params.id), userId: req.userId }, data: updateData });
         if (client.count === 0) { res.status(404).json({ message: 'Client not found' }); return; }
         const updated = await prisma.client.findUnique({ where: { id: Number(req.params.id) } });
         res.json(updated);

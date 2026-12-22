@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { emitWebhook } from '../services/webhooks';
+import { webhookInvoice } from './invoices';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { sendInvoiceEmail, sendPaymentReminderEmail, isEmailConfigured } from '../services/email';
 import { generateInvoicePdf, generateProposalPdf } from '../services/pdf';
@@ -10,29 +12,28 @@ router.use(authMiddleware);
 // ─── Helper: Get company settings ──────────────────────────
 async function getCompanyInfo(userId: number) {
     const user = await prisma.user.findUnique({ where: { id: userId } });
-    const brandingSettings = await prisma.userSettings.findFirst({
-        where: { userId, category: 'branding' },
-    });
-    const invoiceSettings = await prisma.userSettings.findFirst({
-        where: { userId, category: 'invoices' },
-    });
-    const branding = (brandingSettings?.settings as any) || {};
-    const invoiceConfig = (invoiceSettings?.settings as any) || {};
+    const rows = await prisma.userSettings.findMany({ where: { userId, category: { in: ['branding', 'invoices', 'general'] } } });
+    const pick = (cat: string) => ((rows.find(r => r.category === cat)?.settings as any) || {});
+    const branding = pick('branding');
+    const invoiceConfig = pick('invoices');
+    const general = pick('general');
     return {
-        companyName: user?.companyName || 'OkeBill',
-        companyEmail: user?.email,
-        companyPhone: user?.phone || undefined,
+        companyName: general.companyName || user?.companyName || 'OkeBill',
+        companyEmail: general.companyEmail || user?.email,
+        companyPhone: general.companyPhone || user?.phone || undefined,
         companyGstin: user?.gstin || branding.gstin || undefined,
         companyPan: user?.panNumber || branding.pan || undefined,
-        companyAddress: branding.address || undefined,
-        companyLogo: branding.logo || undefined,
+        companyAddress: general.companyAddress || branding.address || undefined,
+        companyLogo: branding.logoUrl || branding.logo || undefined,
+        brandColor: /^#[0-9a-fA-F]{6}$/.test(branding.primaryColor || '') ? branding.primaryColor : undefined,
+        invoiceFooter: branding.invoiceFooter || undefined,
         signatureName: invoiceConfig.signatureName || user?.firstName + ' ' + user?.lastName,
         signatureDesignation: invoiceConfig.signatureDesignation || 'Authorized Signatory',
         termsAndConditions: invoiceConfig.termsAndConditions || undefined,
         bankDetails: {
-            accountNo: user?.bankAccountNo || undefined,
-            ifsc: user?.bankIfsc || undefined,
-            bankName: user?.bankName || undefined,
+            accountNo: user?.bankAccountNo || branding.bankAccount || undefined,
+            ifsc: user?.bankIfsc || branding.bankIfsc || undefined,
+            bankName: user?.bankName || branding.bankName || undefined,
             branch: user?.bankBranch || undefined,
             upiId: user?.upiId || undefined,
         },
@@ -73,7 +74,7 @@ router.get('/invoices/:id/pdf', async (req: AuthRequest, res) => {
             quantity: item.quantity || 1,
             unitPrice: item.unitPrice || 0,
             amount: (item.quantity || 1) * (item.unitPrice || 0),
-            taxRate: item.taxRate || 0,
+            taxRate: Number(item.gstRate ?? item.taxRate ?? 0),
         })) : [];
 
         const subtotal = Number(invoice.subtotal);
@@ -90,6 +91,8 @@ router.get('/invoices/:id/pdf', async (req: AuthRequest, res) => {
             companyGstin: company.companyGstin,
             companyPan: company.companyPan,
             companyLogo: company.companyLogo,
+            brandColor: company.brandColor,
+            invoiceFooter: company.invoiceFooter,
             // Client
             clientName: invoice.client.name,
             clientEmail: invoice.client.contactEmail,
@@ -145,6 +148,14 @@ router.get('/invoices/:id/pdf', async (req: AuthRequest, res) => {
 });
 
 // ─── POST /invoices/:id/send ────────────────────────────────
+// Only a draft or pending invoice becomes "sent": sending a paid or overdue
+// invoice again must not change its status.
+async function markSent(userId: number | undefined, invoice: { id: number; status: string }) {
+    if (!['draft', 'pending'].includes(invoice.status)) return;
+    const updated = await prisma.invoice.update({ where: { id: invoice.id }, data: { status: 'sent', sentAt: new Date() }, include: { client: true } });
+    emitWebhook(userId, 'invoice.sent', webhookInvoice(updated));
+}
+
 router.post('/invoices/:id/send', async (req: AuthRequest, res) => {
     try {
         const invoice = await prisma.invoice.findFirst({
@@ -160,7 +171,7 @@ router.post('/invoices/:id/send', async (req: AuthRequest, res) => {
             quantity: item.quantity || 1,
             unitPrice: item.unitPrice || 0,
             amount: (item.quantity || 1) * (item.unitPrice || 0),
-            taxRate: item.taxRate || 0,
+            taxRate: Number(item.gstRate ?? item.taxRate ?? 0),
         })) : [];
 
         // Generate PDF attachment
@@ -177,6 +188,9 @@ router.post('/invoices/:id/send', async (req: AuthRequest, res) => {
                 companyAddress: company.companyAddress,
                 companyGstin: company.companyGstin,
                 companyPan: company.companyPan,
+                companyLogo: company.companyLogo,
+                brandColor: company.brandColor,
+                invoiceFooter: company.invoiceFooter,
                 clientName: invoice.client.name,
                 clientEmail: invoice.client.contactEmail,
                 clientAddress: invoice.client.address || undefined,
@@ -214,7 +228,7 @@ router.post('/invoices/:id/send', async (req: AuthRequest, res) => {
                     status: 'skipped_no_smtp',
                 },
             });
-            await prisma.invoice.update({ where: { id: invoice.id }, data: { status: 'sent' } });
+            await markSent(req.userId, invoice);
             res.json({
                 success: true,
                 message: 'Invoice marked as sent (email not configured — set SMTP_USER and SMTP_PASS in .env)',
@@ -247,7 +261,7 @@ router.post('/invoices/:id/send', async (req: AuthRequest, res) => {
                 status: 'sent',
             },
         });
-        await prisma.invoice.update({ where: { id: invoice.id }, data: { status: 'sent' } });
+        await markSent(req.userId, invoice);
         res.json({ success: true, message: 'Invoice sent to client', emailSent: true });
     } catch (err: any) {
         res.status(500).json({ message: err.message });

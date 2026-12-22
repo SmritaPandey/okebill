@@ -1,0 +1,14 @@
+# HTTPS for the OkeBill API. Caddy gets and renews the certificate itself once
+# the API_DOMAIN DNS record points at this server.
+{$API_DOMAIN} {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+	request_body {
+		max_size 15MB
+	}
+	reverse_proxy api:4000
+}

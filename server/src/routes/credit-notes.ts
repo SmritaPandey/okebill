@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { nextDocNumber } from '../lib/numbering';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 
 const router = Router();
@@ -77,10 +78,16 @@ router.post('/', authMiddleware, async (req: AuthRequest, res) => {
     try {
         const { clientId, invoiceId, type, items, subtotal, taxAmount, total, reason, status, notes } = req.body;
 
+        if (clientId && !(await prisma.client.findFirst({ where: { id: Number(clientId), userId: req.userId }, select: { id: true } }))) {
+            res.status(400).json({ message: 'Choose one of your clients' }); return;
+        }
+        if (invoiceId && !(await prisma.invoice.findFirst({ where: { id: Number(invoiceId), userId: req.userId }, select: { id: true } }))) {
+            res.status(400).json({ message: 'Choose one of your invoices' }); return;
+        }
+
         // Auto-generate number
-        const count = await prisma.creditNote.count({ where: { userId: req.userId } });
         const prefix = (type === 'debit') ? 'DN' : 'CN';
-        const creditNoteNumber = `${prefix}-${String(count + 1).padStart(5, '0')}`;
+        const creditNoteNumber = await nextDocNumber('creditNote', req.userId!, prefix);
 
         const note = await prisma.creditNote.create({
             data: {

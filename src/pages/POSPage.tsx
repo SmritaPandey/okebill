@@ -25,10 +25,11 @@ import { productsApi, posApi } from "@/lib/api-client";
 import MainLayout from "@/components/layout/MainLayout";
 import { useCompany } from "@/hooks/useCompany";
 import PosReceiptModal from "@/components/pos/PosReceiptModal";
+import { useBranches } from "@/hooks/useBranches";
 
 interface CreateSaleRequest {
   tenantId: number;
-  outletId: number;
+  outletId?: number;
   customerId?: number;
   items: any[];
   discountAmount: number;
@@ -58,6 +59,8 @@ export function POSPage() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [customerId, setCustomerId] = useState<number | undefined>();
   const [paymentMethod, setPaymentMethod] = useState("cash");
+  const { active: branches } = useBranches();
+  const [branchId, setBranchId] = useState<string>("");
   const [discountAmount, setDiscountAmount] = useState(0);
   const [taxAmount, setTaxAmount] = useState(0);
   const [showScanner, setShowScanner] = useState(false);
@@ -178,9 +181,11 @@ export function POSPage() {
 
     const { subtotal, total } = calculateTotals();
 
+    // The server uses the signed-in user's own business; without a branch
+    // picked it sells from the main branch.
     const saleRequest = {
-      tenantId: 1,
-      outletId: 1,
+      tenantId: 0,
+      ...(branchId ? { outletId: Number(branchId) } : {}),
       customerId,
       transactionType: 'sale',
       items: cart.map(item => ({
@@ -217,10 +222,23 @@ export function POSPage() {
               Scan or search products to add them to the cart
             </p>
           </div>
-          <Badge variant="secondary" className="bg-green-100 text-green-800">
-            <div className="w-2 h-2 bg-green-500 rounded-full mr-2"></div>
-            Live
-          </Badge>
+          <div className="flex items-center gap-3">
+            {branches.length > 1 && (
+              <select
+                aria-label="Branch"
+                value={branchId}
+                onChange={(e) => setBranchId(e.target.value)}
+                className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+              >
+                <option value="">{branches[0]?.name || 'Main branch'}</option>
+                {branches.slice(1).map((b) => <option key={b.id} value={String(b.id)}>{b.name}</option>)}
+              </select>
+            )}
+            <Badge variant="secondary" className="bg-green-100 text-green-800">
+              <div className="w-2 h-2 bg-green-500 rounded-full mr-2"></div>
+              Live
+            </Badge>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

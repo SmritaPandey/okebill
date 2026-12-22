@@ -33,7 +33,7 @@ router.get('/:id', async (req: AuthRequest, res) => {
 router.post('/generate', async (req: AuthRequest, res) => {
     try {
         const { proposalId, startDate, endDate } = req.body;
-        const proposal = await prisma.proposal.findUnique({ where: { id: proposalId } });
+        const proposal = await prisma.proposal.findFirst({ where: { id: Number(proposalId), userId: req.userId } });
         if (!proposal) { res.status(404).json({ message: 'Proposal not found' }); return; }
         const contract = await prisma.contract.create({
             data: {

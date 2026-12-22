@@ -1,7 +1,9 @@
 import { Router, Request } from 'express';
 import prisma from '../lib/prisma';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
-import { gspService } from '../services/gsp';
+import { gspService, PortalLogin } from '../services/gsp';
+import { buildEInvoice, buildEWayBill, eWayBillBulkFile, Party, Transport } from '../lib/gst-docs';
+import { seal as sealSecret, open as openSecret } from '../lib/secret-box';
 
 const router = Router();
 // GST verification is public — no auth required
@@ -186,68 +188,154 @@ router.get('/verify/:gstin', async (req: Request, res) => {
 });
 
 // ═══════════════════════════════════════════════════════════
-// E-INVOICE ENDPOINTS (Authenticated)
+// E-INVOICE AND E-WAY BILL (Authenticated)
+//
+// Two ways, both built from the same payload (lib/gst-docs.ts):
+//  - automatic, through the GSP, with the business's own portal API login
+//  - a JSON file the business uploads for free on the government portals
 // ═══════════════════════════════════════════════════════════
 
-// POST /gst/e-invoice/generate — Generate e-invoice via IRP
+const CRED_CATEGORY = 'gsp_credentials';
+
+async function loadDocContext(userId: number, invoiceId: number) {
+    const [invoice, user, general] = await Promise.all([
+        prisma.invoice.findFirst({ where: { id: invoiceId, userId }, include: { client: true } }),
+        prisma.user.findUnique({ where: { id: userId } }),
+        prisma.userSettings.findUnique({ where: { userId_category: { userId, category: 'general' } } }),
+    ]);
+    if (!invoice || !user) return null;
+    const g: any = general?.settings || {};
+    const seller: Party = {
+        gstin: (g.gstin || user.gstin || '').toUpperCase() || null,
+        name: g.companyName || user.companyName || `${user.firstName} ${user.lastName}`.trim(),
+        address: g.companyAddress || null,
+        pincode: g.companyPincode || null,
+    };
+    const buyer: Party = {
+        gstin: invoice.client.gstin ? invoice.client.gstin.toUpperCase() : null,
+        name: invoice.client.name,
+        address: invoice.client.address || null,
+        stateCode: invoice.client.stateCode || invoice.placeOfSupply || null,
+    };
+    return { invoice, user, seller, buyer };
+}
+
+function transportFrom(src: any, invoice: any): Transport {
+    return {
+        transportMode: src.transportMode || invoice.transportMode || 'road',
+        vehicleNo: src.vehicleNo ?? invoice.vehicleNumber ?? '',
+        distanceKm: src.distanceKm ?? invoice.distanceKm ?? null,
+        transporterId: src.transporterGstin ?? src.transporterId ?? invoice.transporterGstin ?? '',
+        transporterName: src.transporterName ?? invoice.transporterName ?? '',
+        transDocNo: src.transDocNo || '',
+        transDocDate: src.transDocDate || null,
+    };
+}
+
+/** The business's portal API login for e-invoice or e-way bill, if saved. */
+async function portalLogin(userId: number, kind: 'einv' | 'ewb', gstin: string | null | undefined): Promise<PortalLogin | null> {
+    const row = await prisma.userSettings.findUnique({ where: { userId_category: { userId, category: CRED_CATEGORY } } });
+    const c: any = (row?.settings as any)?.[kind];
+    if (!c?.username || !c?.password || !gstin) return null;
+    try {
+        return { username: c.username, password: openSecret(c.password), gstin };
+    } catch {
+        return null;
+    }
+}
+
+function sendProblems(res: any, problems: string[]) {
+    res.status(400).json({ success: false, message: 'Some details are missing for this document', problems });
+}
+
+// GET /gst/credentials — which portal logins are saved (passwords are never returned)
+router.get('/credentials', authMiddleware, async (req: AuthRequest, res) => {
+    const row = await prisma.userSettings.findUnique({ where: { userId_category: { userId: req.userId!, category: CRED_CATEGORY } } });
+    const s: any = row?.settings || {};
+    res.json({
+        eInvoice: s.einv?.username ? { username: s.einv.username, savedAt: s.einv.savedAt } : null,
+        eWayBill: s.ewb?.username ? { username: s.ewb.username, savedAt: s.ewb.savedAt } : null,
+        gspConnected: gspService.isConfigured(),
+    });
+});
+
+// PUT /gst/credentials — save or remove a portal API login
+// body: { kind: 'einv' | 'ewb', username, password } ; empty username removes it
+router.put('/credentials', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+        const kind = req.body?.kind;
+        if (kind !== 'einv' && kind !== 'ewb') { res.status(400).json({ message: 'kind must be einv or ewb' }); return; }
+        const username = String(req.body?.username || '').trim();
+        const password = String(req.body?.password || '');
+        const row = await prisma.userSettings.findUnique({ where: { userId_category: { userId: req.userId!, category: CRED_CATEGORY } } });
+        const settings: any = { ...((row?.settings as any) || {}) };
+        if (!username) {
+            delete settings[kind];
+        } else {
+            if (username.length > 100) { res.status(400).json({ message: 'Username is too long' }); return; }
+            if (!password && !settings[kind]?.password) { res.status(400).json({ message: 'Enter the API password' }); return; }
+            if (password.length > 200) { res.status(400).json({ message: 'Password is too long' }); return; }
+            settings[kind] = {
+                username,
+                password: password ? sealSecret(password) : settings[kind].password,
+                savedAt: new Date().toISOString(),
+            };
+        }
+        await prisma.userSettings.upsert({
+            where: { userId_category: { userId: req.userId!, category: CRED_CATEGORY } },
+            create: { userId: req.userId!, category: CRED_CATEGORY, settings },
+            update: { settings },
+        });
+        res.json({ success: true, saved: Boolean(username) });
+    } catch (err: any) {
+        res.status(500).json({ success: false, error: err.message });
+    }
+});
+
+// GET /gst/e-invoice/:invoiceId/json — file for the IRP's free bulk upload
+router.get('/e-invoice/:invoiceId/json', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+        const ctx = await loadDocContext(req.userId!, Number(req.params.invoiceId));
+        if (!ctx) { res.status(404).json({ message: 'Invoice not found' }); return; }
+        const { payload, problems } = buildEInvoice(ctx.invoice, ctx.seller, ctx.buyer);
+        if (problems.length) { sendProblems(res, problems); return; }
+        res.setHeader('Content-Disposition', `attachment; filename="e-invoice-${String(ctx.invoice.invoiceNumber).replace(/[^\w.-]/g, '_')}.json"`);
+        res.json([payload]);
+    } catch (err: any) {
+        res.status(500).json({ success: false, error: err.message });
+    }
+});
+
+// GET /gst/eway-bill/:invoiceId/json?distanceKm=&vehicleNo=&transportMode= — file for the portal's "Generate Bulk"
+router.get('/eway-bill/:invoiceId/json', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+        const ctx = await loadDocContext(req.userId!, Number(req.params.invoiceId));
+        if (!ctx) { res.status(404).json({ message: 'Invoice not found' }); return; }
+        if (req.query.fromPincode) ctx.seller.pincode = String(req.query.fromPincode);
+        if (req.query.toPincode) ctx.buyer.pincode = String(req.query.toPincode);
+        const { payload, problems } = buildEWayBill(ctx.invoice, ctx.seller, ctx.buyer, transportFrom(req.query, ctx.invoice));
+        if (problems.length) { sendProblems(res, problems); return; }
+        res.setHeader('Content-Disposition', `attachment; filename="e-way-bill-${String(ctx.invoice.invoiceNumber).replace(/[^\w.-]/g, '_')}.json"`);
+        res.json(eWayBillBulkFile(String(ctx.seller.gstin), [payload]));
+    } catch (err: any) {
+        res.status(500).json({ success: false, error: err.message });
+    }
+});
+
+// POST /gst/e-invoice/generate — get an IRN through the GSP
 router.post('/e-invoice/generate', authMiddleware, async (req: AuthRequest, res) => {
     try {
-        const { invoiceId } = req.body;
-        const invoice = await prisma.invoice.findFirst({
-            where: { id: Number(invoiceId), userId: req.userId },
-            include: { client: true },
-        });
-        if (!invoice) { res.status(404).json({ message: 'Invoice not found' }); return; }
+        const ctx = await loadDocContext(req.userId!, Number(req.body?.invoiceId));
+        if (!ctx) { res.status(404).json({ message: 'Invoice not found' }); return; }
+        if (ctx.invoice.irn) { res.status(400).json({ success: false, error: 'This invoice already has an IRN' }); return; }
+        const { payload, problems } = buildEInvoice(ctx.invoice, ctx.seller, ctx.buyer);
+        if (problems.length) { sendProblems(res, problems); return; }
 
-        const user = await prisma.user.findUnique({ where: { id: req.userId } });
-        if (!user?.gstin) { res.status(400).json({ message: 'Company GSTIN not configured. Set it in Settings.' }); return; }
-        if (!invoice.client.gstin) { res.status(400).json({ message: 'Client GSTIN is required for E-Invoice.' }); return; }
-
-        const items = Array.isArray(invoice.items) ? (invoice.items as any[]) : [];
-        const isInter = invoice.supplyType === 'inter';
-        const taxAmount = Number(invoice.taxAmount);
-        const invoiceDate = new Date(invoice.issueDate);
-        const formattedDate = `${String(invoiceDate.getDate()).padStart(2, '0')}/${String(invoiceDate.getMonth() + 1).padStart(2, '0')}/${invoiceDate.getFullYear()}`;
-
-        const result = await gspService.generateEInvoice({
-            sellerGstin: user.gstin,
-            sellerLegalName: user.companyName || user.firstName + ' ' + user.lastName,
-            sellerAddress: '',
-            sellerStateCode: user.gstin.substring(0, 2),
-            buyerGstin: invoice.client.gstin,
-            buyerLegalName: invoice.client.name,
-            buyerAddress: invoice.client.address || '',
-            buyerStateCode: invoice.client.gstin.substring(0, 2),
-            invoiceNumber: invoice.invoiceNumber,
-            invoiceDate: formattedDate,
-            invoiceType: 'INV',
-            supplyType: 'B2B',
-            items: items.map(item => ({
-                description: item.description || 'Item',
-                hsnCode: item.hsnCode || item.hsn_code || '0000',
-                quantity: item.quantity || 1,
-                unit: 'NOS',
-                unitPrice: item.unitPrice || 0,
-                totalAmount: (item.quantity || 1) * (item.unitPrice || 0),
-                taxRate: item.taxRate || 0,
-                cgstAmount: isInter ? 0 : ((item.quantity || 1) * (item.unitPrice || 0) * ((item.taxRate || 0) / 100)) / 2,
-                sgstAmount: isInter ? 0 : ((item.quantity || 1) * (item.unitPrice || 0) * ((item.taxRate || 0) / 100)) / 2,
-                igstAmount: isInter ? (item.quantity || 1) * (item.unitPrice || 0) * ((item.taxRate || 0) / 100) : 0,
-            })),
-            totalValue: Number(invoice.subtotal),
-            totalTaxableValue: Number(invoice.subtotal),
-            totalCgst: isInter ? 0 : taxAmount / 2,
-            totalSgst: isInter ? 0 : taxAmount / 2,
-            totalIgst: isInter ? taxAmount : 0,
-            totalInvoiceValue: Number(invoice.total),
-            placeOfSupply: invoice.placeOfSupply || invoice.client.gstin.substring(0, 2),
-            reverseCharge: false,
-        });
-
+        const login = await portalLogin(req.userId!, 'einv', ctx.seller.gstin);
+        const result = await gspService.generateEInvoice(login, payload);
         if (result.success) {
-            // Store IRN and E-Invoice data on the invoice
             await prisma.invoice.update({
-                where: { id: invoice.id },
+                where: { id: ctx.invoice.id },
                 data: {
                     irn: result.irn,
                     eInvoiceData: {
@@ -255,158 +343,120 @@ router.post('/e-invoice/generate', authMiddleware, async (req: AuthRequest, res)
                         ackDate: result.ackDate,
                         qrCode: result.qrCode,
                         signedInvoice: result.signedInvoice,
+                        test: Boolean((result as any).test),
                         generatedAt: new Date().toISOString(),
                     },
                 },
             });
         }
-
-        res.json(result);
+        res.status(result.success ? 200 : 502).json(result);
     } catch (err: any) {
         console.error('E-Invoice generation error:', err);
         res.status(500).json({ success: false, error: err.message });
     }
 });
 
-// POST /gst/e-invoice/cancel — Cancel e-invoice
+// POST /gst/e-invoice/cancel — cancel an IRN (allowed within 24 hours by the IRP)
 router.post('/e-invoice/cancel', authMiddleware, async (req: AuthRequest, res) => {
     try {
-        const { invoiceId, reason, remark } = req.body;
-        const invoice = await prisma.invoice.findFirst({
-            where: { id: Number(invoiceId), userId: req.userId },
-        });
-        if (!invoice) { res.status(404).json({ message: 'Invoice not found' }); return; }
-        if (!invoice.irn) { res.status(400).json({ message: 'No IRN found on this invoice' }); return; }
+        const { invoiceId, reason, remark } = req.body || {};
+        const ctx = await loadDocContext(req.userId!, Number(invoiceId));
+        if (!ctx) { res.status(404).json({ message: 'Invoice not found' }); return; }
+        if (!ctx.invoice.irn) { res.status(400).json({ message: 'No IRN found on this invoice' }); return; }
 
-        const result = await gspService.cancelEInvoice(invoice.irn, reason || '1', remark || 'Cancelled');
-
+        const login = await portalLogin(req.userId!, 'einv', ctx.seller.gstin);
+        const result = await gspService.cancelEInvoice(login, ctx.invoice.irn, String(reason || '1'), String(remark || 'Cancelled').slice(0, 100));
         if (result.success) {
-            await prisma.invoice.update({
-                where: { id: invoice.id },
-                data: { status: 'cancelled' },
-            });
+            await prisma.invoice.update({ where: { id: ctx.invoice.id }, data: { status: 'cancelled' } });
         }
-
-        res.json(result);
+        res.status(result.success ? 200 : 502).json(result);
     } catch (err: any) {
         res.status(500).json({ success: false, error: err.message });
     }
 });
 
-// ═══════════════════════════════════════════════════════════
-// E-WAY BILL ENDPOINTS (Authenticated)
-// ═══════════════════════════════════════════════════════════
-
-// POST /gst/eway-bill/generate — Generate E-Way Bill
+// POST /gst/eway-bill/generate — get an e-way bill number through the GSP
 router.post('/eway-bill/generate', authMiddleware, async (req: AuthRequest, res) => {
     try {
-        const { invoiceId, transportMode, vehicleNo, transporterName, transporterGstin, fromPincode, toPincode } = req.body;
+        const body = req.body || {};
+        const ctx = await loadDocContext(req.userId!, Number(body.invoiceId));
+        if (!ctx) { res.status(404).json({ message: 'Invoice not found' }); return; }
+        if (ctx.invoice.ewayBillNumber) { res.status(400).json({ success: false, error: 'This invoice already has an e-way bill' }); return; }
+        if (body.fromPincode) ctx.seller.pincode = body.fromPincode;
+        if (body.toPincode) ctx.buyer.pincode = body.toPincode;
+        const transport = transportFrom(body, ctx.invoice);
+        const { payload, problems } = buildEWayBill(ctx.invoice, ctx.seller, ctx.buyer, transport);
+        if (problems.length) { sendProblems(res, problems); return; }
 
-        const invoice = await prisma.invoice.findFirst({
-            where: { id: Number(invoiceId), userId: req.userId },
-            include: { client: true },
-        });
-        if (!invoice) { res.status(404).json({ message: 'Invoice not found' }); return; }
-
-        if (Number(invoice.total) < 50000) {
-            res.status(400).json({ message: 'E-Way Bill is only required for invoices ≥ ₹50,000' });
-            return;
-        }
-
-        const user = await prisma.user.findUnique({ where: { id: req.userId } });
-        if (!user?.gstin) { res.status(400).json({ message: 'Company GSTIN not configured' }); return; }
-
-        const items = Array.isArray(invoice.items) ? (invoice.items as any[]) : [];
-        const isInter = invoice.supplyType === 'inter';
-        const taxAmount = Number(invoice.taxAmount);
-        const invoiceDate = new Date(invoice.issueDate);
-        const formattedDate = `${String(invoiceDate.getDate()).padStart(2, '0')}/${String(invoiceDate.getMonth() + 1).padStart(2, '0')}/${invoiceDate.getFullYear()}`;
-
-        const TRANSPORT_MODE_MAP: Record<string, number> = { road: 1, rail: 2, air: 3, ship: 4 };
-
-        const result = await gspService.generateEWayBill({
-            supplyType: 'O',
-            subSupplyType: 1,
-            docType: 'INV',
-            docNo: invoice.invoiceNumber,
-            docDate: formattedDate,
-            fromGstin: user.gstin,
-            fromStateCode: user.gstin.substring(0, 2),
-            fromAddress: '',
-            fromPincode: fromPincode || '000000',
-            toGstin: invoice.client.gstin || 'URP',
-            toStateCode: invoice.client.gstin ? invoice.client.gstin.substring(0, 2) : invoice.placeOfSupply || '00',
-            toAddress: invoice.client.address || '',
-            toPincode: toPincode || '000000',
-            totalValue: Number(invoice.subtotal),
-            cgstValue: isInter ? 0 : taxAmount / 2,
-            sgstValue: isInter ? 0 : taxAmount / 2,
-            igstValue: isInter ? taxAmount : 0,
-            cessValue: 0,
-            transportMode: TRANSPORT_MODE_MAP[transportMode] || 1,
-            vehicleNo: vehicleNo || undefined,
-            transporterName: transporterName || undefined,
-            transporterId: transporterGstin || undefined,
-            items: items.map(item => ({
-                productName: item.description || 'Item',
-                hsnCode: item.hsnCode || item.hsn_code || '0000',
-                quantity: item.quantity || 1,
-                unit: 'NOS',
-                taxableAmount: (item.quantity || 1) * (item.unitPrice || 0),
-                cgstRate: isInter ? 0 : (item.taxRate || 0) / 2,
-                sgstRate: isInter ? 0 : (item.taxRate || 0) / 2,
-                igstRate: isInter ? (item.taxRate || 0) : 0,
-            })),
-        });
-
+        const login = await portalLogin(req.userId!, 'ewb', ctx.seller.gstin);
+        const result = await gspService.generateEWayBill(login, payload);
         if (result.success) {
-            // Store E-Way Bill details on the invoice
             await prisma.invoice.update({
-                where: { id: invoice.id },
+                where: { id: ctx.invoice.id },
                 data: {
                     ewayBillNumber: result.ewayBillNo,
-                    transportMode: transportMode || null,
-                    vehicleNumber: vehicleNo || null,
-                    transporterName: transporterName || null,
-                    transporterGstin: transporterGstin || null,
+                    transportMode: String(transport.transportMode || 'road'),
+                    vehicleNumber: payload.vehicleNo || null,
+                    transporterName: transport.transporterName || null,
+                    transporterGstin: transport.transporterId || null,
+                    distanceKm: Number(payload.transDistance) || null,
                 },
             });
         }
-
-        res.json(result);
+        res.status(result.success ? 200 : 502).json(result);
     } catch (err: any) {
         console.error('E-Way Bill generation error:', err);
         res.status(500).json({ success: false, error: err.message });
     }
 });
 
-// PUT /gst/eway-bill/:ewbNo/vehicle — Update Part-B (vehicle details)
+async function ownEWayBill(userId: number, ewbNo: string) {
+    return prisma.invoice.findFirst({ where: { userId, ewayBillNumber: ewbNo } });
+}
+
+// PUT /gst/eway-bill/:ewbNo/vehicle — change the vehicle (Part-B)
 router.put('/eway-bill/:ewbNo/vehicle', authMiddleware, async (req: AuthRequest, res) => {
     try {
-        const { ewbNo } = req.params;
-        const { vehicleNo, transportMode, reason } = req.body;
-
-        const TRANSPORT_MODE_MAP: Record<string, number> = { road: 1, rail: 2, air: 3, ship: 4 };
-        const result = await gspService.updateEWayBillVehicle(
-            String(ewbNo), vehicleNo,
-            TRANSPORT_MODE_MAP[transportMode] || 1,
-            reason || 4,
-        );
-
-        res.json(result);
+        const ewbNo = String(req.params.ewbNo);
+        const invoice = await ownEWayBill(req.userId!, ewbNo);
+        if (!invoice) { res.status(404).json({ message: 'E-way bill not found' }); return; }
+        const { vehicleNo, transportMode, reason, remark, fromPlace } = req.body || {};
+        const vehicle = String(vehicleNo || '').replace(/[\s-]/g, '').toUpperCase();
+        if (!vehicle) { res.status(400).json({ message: 'Enter the new vehicle number' }); return; }
+        const ctx = await loadDocContext(req.userId!, invoice.id);
+        const MODES: Record<string, string> = { road: '1', rail: '2', air: '3', ship: '4' };
+        const login = await portalLogin(req.userId!, 'ewb', ctx?.seller.gstin);
+        const result = await gspService.updateEWayBillVehicle(login, ewbNo, {
+            vehicleNo: vehicle,
+            transMode: MODES[String(transportMode || 'road')] || '1',
+            fromPlace: String(fromPlace || (ctx?.seller.address || '').split(',').slice(-2, -1)[0] || 'NA').trim().slice(0, 50),
+            fromState: Number(ctx?.seller.gstin?.slice(0, 2)) || 0,
+            reasonCode: String(reason || '4'),
+            reasonRem: String(remark || 'Vehicle changed').slice(0, 50),
+        });
+        if (result.success) {
+            await prisma.invoice.update({ where: { id: invoice.id }, data: { vehicleNumber: vehicle } });
+        }
+        res.status(result.success ? 200 : 502).json(result);
     } catch (err: any) {
         res.status(500).json({ success: false, error: err.message });
     }
 });
 
-// POST /gst/eway-bill/:ewbNo/cancel — Cancel E-Way Bill
+// POST /gst/eway-bill/:ewbNo/cancel — cancel an e-way bill (allowed within 24 hours)
 router.post('/eway-bill/:ewbNo/cancel', authMiddleware, async (req: AuthRequest, res) => {
     try {
-        const { ewbNo } = req.params;
-        const { reason, remark } = req.body;
-
-        const result = await gspService.cancelEWayBill(String(ewbNo), reason || 4, remark || 'Cancelled');
-        res.json(result);
+        const ewbNo = String(req.params.ewbNo);
+        const invoice = await ownEWayBill(req.userId!, ewbNo);
+        if (!invoice) { res.status(404).json({ message: 'E-way bill not found' }); return; }
+        const { reason, remark } = req.body || {};
+        const ctx = await loadDocContext(req.userId!, invoice.id);
+        const login = await portalLogin(req.userId!, 'ewb', ctx?.seller.gstin);
+        const result = await gspService.cancelEWayBill(login, ewbNo, Number(reason) || 4, String(remark || 'Cancelled').slice(0, 50));
+        if (result.success) {
+            await prisma.invoice.update({ where: { id: invoice.id }, data: { ewayBillNumber: null } });
+        }
+        res.status(result.success ? 200 : 502).json(result);
     } catch (err: any) {
         res.status(500).json({ success: false, error: err.message });
     }
@@ -431,7 +481,8 @@ router.get('/gstr1/export', authMiddleware, async (req: AuthRequest, res) => {
             where: {
                 userId: req.userId,
                 issueDate: { gte: startDate, lte: endDate },
-                status: { in: ['sent', 'paid', 'overdue'] },
+                status: { in: ['sent', 'pending', 'paid', 'partially_paid', 'overdue'] },
+                invoiceType: { notIn: ['proforma', 'estimate'] },
             },
             include: { client: true },
         });
@@ -450,22 +501,89 @@ router.get('/gstr1/export', authMiddleware, async (req: AuthRequest, res) => {
     }
 });
 
+// GET /gst/gstr3b/export?month=03&year=2026
+// Summary for filing GSTR-3B: outward supplies (3.1a), credit/debit notes and
+// input tax credit from purchases (4A). Tax is split into IGST for
+// inter-state supplies and CGST + SGST (half each) for intra-state supplies.
+router.get('/gstr3b/export', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+        const m = Number(String(req.query.month || ''));
+        const y = Number(String(req.query.year || ''));
+        if (!m || !y || m < 1 || m > 12) { res.status(400).json({ message: 'month and year are required' }); return; }
+        const startDate = new Date(y, m - 1, 1);
+        const endDate = new Date(y, m, 0, 23, 59, 59);
+        const round = (n: number) => Math.round(n * 100) / 100;
+        const split = (rows: { taxAmount: any; supplyType: string | null }[]) => {
+            let igst = 0, cgst = 0, sgst = 0;
+            for (const r of rows) {
+                const t = Number(r.taxAmount) || 0;
+                if (r.supplyType === 'inter') igst += t; else { cgst += t / 2; sgst += t / 2; }
+            }
+            return { igst: round(igst), cgst: round(cgst), sgst: round(sgst) };
+        };
+
+        const [invoices, purchases, notes, user] = await Promise.all([
+            prisma.invoice.findMany({
+                where: { userId: req.userId, invoiceType: { notIn: ['proforma', 'estimate'] }, issueDate: { gte: startDate, lte: endDate }, status: { in: ['sent', 'pending', 'paid', 'partially_paid', 'overdue'] } },
+                select: { subtotal: true, taxAmount: true, supplyType: true },
+            }),
+            prisma.purchaseInvoice.findMany({
+                where: { userId: req.userId, invoiceDate: { gte: startDate, lte: endDate }, status: { in: ['received', 'paid'] } },
+                select: { subtotal: true, taxAmount: true, supplyType: true, purchaseType: true },
+            }),
+            prisma.creditNote.findMany({
+                where: { userId: req.userId, issueDate: { gte: startDate, lte: endDate }, status: { in: ['issued', 'applied'] } },
+                select: { subtotal: true, taxAmount: true, type: true },
+            }),
+            prisma.user.findUnique({ where: { id: req.userId }, select: { gstin: true } }),
+        ]);
+
+        const outward = split(invoices);
+        const outwardTaxable = round(invoices.reduce((s, i) => s + Number(i.subtotal), 0));
+        const creditNotes = notes.filter((n) => n.type !== 'debit');
+        const debitNotes = notes.filter((n) => n.type === 'debit');
+        const cnTax = round(creditNotes.reduce((s, n) => s + Number(n.taxAmount), 0));
+        const dnTax = round(debitNotes.reduce((s, n) => s + Number(n.taxAmount), 0));
+        const buys = purchases.filter((p) => p.purchaseType !== 'purchase_return');
+        const returns = purchases.filter((p) => p.purchaseType === 'purchase_return');
+        const itc = split(buys);
+        const itcReversed = split(returns);
+        const outputTax = round(outward.igst + outward.cgst + outward.sgst - cnTax + dnTax);
+        const inputTax = round(itc.igst + itc.cgst + itc.sgst - (itcReversed.igst + itcReversed.cgst + itcReversed.sgst));
+
+        res.json({
+            success: true,
+            data: {
+                gstin: user?.gstin || '',
+                period: `${String(m).padStart(2, '0')}${y}`,
+                '3.1a_outward_taxable_supplies': { taxableValue: outwardTaxable, ...outward, invoiceCount: invoices.length },
+                creditNotes: { count: creditNotes.length, tax: cnTax },
+                debitNotes: { count: debitNotes.length, tax: dnTax },
+                '4A_itc_available': { ...itc, purchaseCount: buys.length },
+                '4B_itc_reversed': { ...itcReversed, returnCount: returns.length },
+                netTaxPayable: round(Math.max(0, outputTax - inputTax)),
+                note: 'Check these figures before filing GSTR-3B on the GST portal. OkeBill prepares the summary; filing is done by you or your CA.',
+            },
+        });
+    } catch (err: any) {
+        res.status(500).json({ success: false, error: err.message });
+    }
+});
+
 // GET /gst/status — Check GSP configuration status
-router.get('/status', authMiddleware, async (_req: AuthRequest, res) => {
-    const providerNames: Record<string, string> = {
-        masters_india: 'Masters India GSP',
-        nic_sandbox: 'NIC Sandbox (Direct)',
-        adaequare: 'Adaequare GSP',
-        cleartax: 'ClearTax GSP',
-        none: 'Dev Mode (Mock)',
-    };
+router.get('/status', authMiddleware, async (req: AuthRequest, res) => {
+    const row = await prisma.userSettings.findUnique({ where: { userId_category: { userId: req.userId!, category: CRED_CATEGORY } } });
+    const s: any = row?.settings || {};
+    const connected = gspService.isConfigured();
     res.json({
-        gspConfigured: gspService.isConfigured(),
-        provider: providerNames[gspService.getProvider()] || 'Unknown',
+        gspConfigured: connected,
+        provider: connected ? 'Connected to GSP' : process.env.NODE_ENV === 'production' ? 'Download and upload on the portal' : 'Test mode (sample numbers)',
         providerKey: gspService.getProvider(),
+        portalLogins: { eInvoice: Boolean(s.einv?.username), eWayBill: Boolean(s.ewb?.username) },
         features: {
             eInvoice: true,
             eWayBill: true,
+            jsonDownload: true,
             gstr1Export: true,
             gstinVerification: true,
         },

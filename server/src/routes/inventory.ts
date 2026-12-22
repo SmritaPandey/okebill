@@ -1,18 +1,18 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, tenantMiddleware, AuthRequest } from '../middleware/auth';
+import { outletOfTenant } from '../lib/tenant';
 
 const router = Router();
-router.use(authMiddleware);
+router.use(authMiddleware, tenantMiddleware);
 
 // GET /inventory/stock-levels
 // Returns data in the shape the frontend expects:
 // { items: [{ productId, productName, sku, outletId, outletName, totalQuantity, availableQuantity, reservedQuantity, batches[], lowStockAlert, expiryAlert }], total }
-router.get('/stock-levels', async (req, res) => {
+router.get('/stock-levels', async (req: AuthRequest, res) => {
     try {
-        const { tenantId, productId, outletId, lowStockOnly, expiringOnly, limit = '50', offset = '0' } = req.query;
-        const where: any = {};
-        if (tenantId) where.tenantId = Number(tenantId);
+        const { productId, outletId, lowStockOnly, expiringOnly, limit = '50', offset = '0' } = req.query;
+        const where: any = { tenantId: req.tenantId };
         if (productId) where.productId = Number(productId);
         if (outletId) where.outletId = Number(outletId);
         if (lowStockOnly === 'true') where.quantity = { lte: 10 };
@@ -25,8 +25,8 @@ router.get('/stock-levels', async (req, res) => {
         const [rawItems, total] = await Promise.all([
             prisma.inventory.findMany({
                 where,
-                take: Number(limit),
-                skip: Number(offset),
+                take: Math.min(Number(limit) || 50, 500),
+                skip: Number(offset) || 0,
                 include: { product: true, outlet: true },
                 orderBy: { updatedAt: 'desc' },
             }),
@@ -76,18 +76,35 @@ router.get('/stock-levels', async (req, res) => {
 });
 
 // POST /inventory/stock
-router.post('/stock', async (req, res) => {
+router.post('/stock', async (req: AuthRequest, res) => {
     try {
-        const stock = await prisma.inventory.create({ data: req.body });
+        const tenantId = req.tenantId!;
+        const { productId, outletId, batchNumber, serialNumber, expiryDate, quantity, costPrice, sellingPrice, location } = req.body || {};
+        const product = await prisma.product.findFirst({ where: { id: Number(productId), tenantId }, select: { id: true } });
+        if (!product) { res.status(404).json({ message: 'Product not found' }); return; }
+        const outId = outletId ? await outletOfTenant(tenantId, outletId) : req.defaultOutletId!;
+        if (!outId) { res.status(404).json({ message: 'Outlet not found' }); return; }
+        const stock = await prisma.inventory.create({
+            data: {
+                tenantId, productId: product.id, outletId: outId,
+                batchNumber: batchNumber || null, serialNumber: serialNumber || null,
+                expiryDate: expiryDate ? new Date(expiryDate) : null,
+                quantity: Number(quantity) || 0,
+                costPrice: costPrice != null ? Number(costPrice) : null,
+                sellingPrice: sellingPrice != null ? Number(sellingPrice) : null,
+                location: location || null,
+            },
+        });
         res.status(201).json(stock);
     } catch (err: any) { res.status(500).json({ message: err.message }); }
 });
 
 // POST /inventory/adjust
-router.post('/adjust', async (req, res) => {
+router.post('/adjust', async (req: AuthRequest, res) => {
     try {
-        const { tenantId, productId, outletId, adjustmentType, quantity, batchNumber } = req.body;
-        const existing = await prisma.inventory.findFirst({ where: { tenantId, productId, outletId, batchNumber: batchNumber || null } });
+        const tenantId = req.tenantId!;
+        const { productId, outletId, adjustmentType, quantity, batchNumber } = req.body;
+        const existing = await prisma.inventory.findFirst({ where: { tenantId, productId: Number(productId), outletId: Number(outletId), batchNumber: batchNumber || null } });
         if (!existing) { res.status(404).json({ message: 'Inventory record not found' }); return; }
         const newQty = adjustmentType === 'add' || adjustmentType === 'increase'
             ? Number(existing.quantity) + Number(quantity)
