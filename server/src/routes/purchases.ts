@@ -157,10 +157,12 @@ router.patch('/:id/status', async (req: AuthRequest, res) => {
         const data: any = { status };
         if (status === 'received') data.receivedDate = new Date();
 
-        const purchase = await prisma.purchaseInvoice.update({
-            where: { id: Number(req.params.id) },
+        const r = await prisma.purchaseInvoice.updateMany({
+            where: { id: Number(req.params.id), userId: req.userId },
             data,
         });
+        if (r.count === 0) { res.status(404).json({ message: 'Purchase invoice not found' }); return; }
+        const purchase = await prisma.purchaseInvoice.findUnique({ where: { id: Number(req.params.id) } });
         res.json(purchase);
     } catch (err: any) {
         res.status(500).json({ message: err.message });

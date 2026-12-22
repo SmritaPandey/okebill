@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { emitWebhook } from '../services/webhooks';
+import { webhookInvoice } from './invoices';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { sendInvoiceEmail, sendPaymentReminderEmail, isEmailConfigured } from '../services/email';
 import { generateInvoicePdf, generateProposalPdf } from '../services/pdf';
@@ -145,6 +147,14 @@ router.get('/invoices/:id/pdf', async (req: AuthRequest, res) => {
 });
 
 // ─── POST /invoices/:id/send ────────────────────────────────
+// Only a draft or pending invoice becomes "sent": sending a paid or overdue
+// invoice again must not change its status.
+async function markSent(userId: number | undefined, invoice: { id: number; status: string }) {
+    if (!['draft', 'pending'].includes(invoice.status)) return;
+    const updated = await prisma.invoice.update({ where: { id: invoice.id }, data: { status: 'sent', sentAt: new Date() }, include: { client: true } });
+    emitWebhook(userId, 'invoice.sent', webhookInvoice(updated));
+}
+
 router.post('/invoices/:id/send', async (req: AuthRequest, res) => {
     try {
         const invoice = await prisma.invoice.findFirst({
@@ -214,7 +224,7 @@ router.post('/invoices/:id/send', async (req: AuthRequest, res) => {
                     status: 'skipped_no_smtp',
                 },
             });
-            await prisma.invoice.update({ where: { id: invoice.id }, data: { status: 'sent' } });
+            await markSent(req.userId, invoice);
             res.json({
                 success: true,
                 message: 'Invoice marked as sent (email not configured — set SMTP_USER and SMTP_PASS in .env)',
@@ -247,7 +257,7 @@ router.post('/invoices/:id/send', async (req: AuthRequest, res) => {
                 status: 'sent',
             },
         });
-        await prisma.invoice.update({ where: { id: invoice.id }, data: { status: 'sent' } });
+        await markSent(req.userId, invoice);
         res.json({ success: true, message: 'Invoice sent to client', emailSent: true });
     } catch (err: any) {
         res.status(500).json({ message: err.message });

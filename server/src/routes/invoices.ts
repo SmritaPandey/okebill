@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { emitWebhook } from '../services/webhooks';
 import { nextDocNumber } from '../lib/numbering';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import multer from 'multer';
@@ -349,6 +350,7 @@ router.post('/', async (req: AuthRequest, res) => {
             },
             include: { client: true },
         });
+        emitWebhook(req.userId, 'invoice.created', webhookInvoice(invoice));
         res.status(201).json(invoice);
     } catch (err: any) {
         // Handle duplicate invoice number gracefully
@@ -431,53 +433,26 @@ router.patch('/:id/status', async (req: AuthRequest, res) => {
             return;
         }
 
+        const existing = await prisma.invoice.findFirst({
+            where: { id: Number(req.params.id), userId: req.userId },
+            select: { id: true, status: true },
+        });
+        if (!existing) { res.status(404).json({ message: 'Invoice not found' }); return; }
+
         const data: any = { status };
         if (status === 'paid') data.paidDate = new Date();
-
-        // Generate e-invoice data when sending
-        if (status === 'sent') {
-            data.sentAt = new Date();
-
-            // Generate IRN (Invoice Reference Number) — SHA256 hash of key invoice fields
-            const existing = await prisma.invoice.findFirst({
-                where: { id: Number(req.params.id), userId: req.userId },
-                include: { client: true },
-            });
-            if (existing && !existing.irn) {
-                // Create a deterministic IRN from invoice data
-                const irnInput = `${existing.invoiceNumber}|${existing.userId}|${existing.clientId}|${existing.total}|${existing.issueDate.toISOString()}`;
-                let hash = 0;
-                for (let i = 0; i < irnInput.length; i++) {
-                    const char = irnInput.charCodeAt(i);
-                    hash = ((hash << 5) - hash) + char;
-                    hash = hash & hash; // Convert to 32bit integer
-                }
-                const irn = Math.abs(hash).toString(16).padStart(16, '0').toUpperCase() +
-                    Date.now().toString(16).toUpperCase();
-
-                data.irn = irn;
-                data.eInvoiceData = {
-                    ackNo: Math.floor(100000000000 + Math.random() * 900000000000).toString(),
-                    ackDate: new Date().toISOString().split('T')[0],
-                    irn,
-                    // QR code is generated client-side using the IRN
-                    qrCode: `https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=${encodeURIComponent(JSON.stringify({
-                        irn,
-                        invoiceNumber: existing.invoiceNumber,
-                        sellerGstin: '', // Will be filled from settings
-                        buyerGstin: (existing.client as any)?.gstin || '',
-                        total: Number(existing.total),
-                        date: existing.issueDate.toISOString().split('T')[0],
-                    }))}`,
-                };
-            }
-        }
+        // An IRN only ever comes from the government's e-invoice system
+        // (POST /gst/e-invoice/generate), never from marking an invoice sent.
+        if (status === 'sent') data.sentAt = new Date();
 
         const invoice = await prisma.invoice.update({
-            where: { id: Number(req.params.id) },
+            where: { id: existing.id },
             data,
             include: { client: true },
         });
+        if (existing.status !== status && (status === 'sent' || status === 'paid')) {
+            emitWebhook(req.userId, status === 'sent' ? 'invoice.sent' : 'invoice.paid', webhookInvoice(invoice));
+        }
         res.json(invoice);
     } catch (err: any) {
         res.status(500).json({ message: err.message });
@@ -601,6 +576,16 @@ router.post('/:id/convert-to-tax-invoice', async (req: AuthRequest, res) => {
  * Uses each item's gstRate when present, else the invoice-level taxRate.
  * Falls back to the sent figures only when items carry no prices.
  */
+/** The invoice fields sent in webhook events. */
+export function webhookInvoice(inv: any) {
+    return {
+        id: inv.id, invoiceNumber: inv.invoiceNumber, status: inv.status,
+        clientId: inv.clientId, clientName: inv.client?.name ?? null,
+        subtotal: Number(inv.subtotal), taxAmount: Number(inv.taxAmount), total: Number(inv.total),
+        issueDate: inv.issueDate, dueDate: inv.dueDate, paidDate: inv.paidDate ?? null,
+    };
+}
+
 export function computeInvoiceTotals(items: any, sent: { taxRate?: any; subtotal?: any; taxAmount?: any; total?: any }) {
     const round = (n: number) => Math.round(n * 100) / 100;
     const list = Array.isArray(items) ? items : [];

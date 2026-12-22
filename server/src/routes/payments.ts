@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { emitWebhook } from '../services/webhooks';
+import { webhookInvoice } from './invoices';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { razorpayService } from '../services/razorpay';
 
@@ -54,6 +56,7 @@ router.post('/', async (req: AuthRequest, res) => {
         const payment = await prisma.payment.create({
             data: { ...data, userId: req.userId! },
         });
+        emitWebhook(req.userId, 'payment.received', { id: payment.id, invoiceId: payment.invoiceId, amount: Number(payment.amount), paymentMethod: payment.paymentMethod, paymentDate: payment.paymentDate, reference: payment.reference });
         res.status(201).json(payment);
     } catch (err: any) {
         res.status(500).json({ message: err.message });
@@ -115,11 +118,14 @@ router.post('/record', async (req: AuthRequest, res) => {
 
         // Auto-update invoice status
         const totalPaidAfter = totalPaidBefore + Number(amount);
+        emitWebhook(req.userId, 'payment.received', { id: payment.id, invoiceId: payment.invoiceId, amount: Number(payment.amount), paymentMethod: payment.paymentMethod, paymentDate: payment.paymentDate, reference: payment.reference });
         if (totalPaidAfter >= invoiceTotal) {
-            await prisma.invoice.update({
+            const paidInvoice = await prisma.invoice.update({
                 where: { id: Number(invoiceId) },
                 data: { status: 'paid', paidDate: new Date() },
+                include: { client: true },
             });
+            emitWebhook(req.userId, 'invoice.paid', webhookInvoice(paidInvoice));
         } else if (totalPaidAfter > 0) {
             // Partially paid — mark as sent (not overdue)
             await prisma.invoice.update({
@@ -259,11 +265,14 @@ router.post('/gateway/verify', async (req: AuthRequest, res) => {
             _sum: { amount: true },
         });
         const totalPaid = Number(allPayments._sum.amount || 0);
+        emitWebhook(req.userId, 'payment.received', { id: payment.id, invoiceId: payment.invoiceId, amount: Number(payment.amount), paymentMethod: payment.paymentMethod, paymentDate: payment.paymentDate, reference: payment.reference });
         if (totalPaid >= Number(invoice.total)) {
-            await prisma.invoice.update({
+            const paidInvoice = await prisma.invoice.update({
                 where: { id: invoice.id },
                 data: { status: 'paid', paidDate: new Date() },
+                include: { client: true },
             });
+            emitWebhook(req.userId, 'invoice.paid', webhookInvoice(paidInvoice));
         }
 
         res.json({

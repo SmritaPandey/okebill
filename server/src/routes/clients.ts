@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { emitWebhook } from '../services/webhooks';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { SUBSCRIPTION_PLANS } from '../lib/payg';
 
@@ -80,6 +81,7 @@ router.post('/', async (req: AuthRequest, res) => {
         const { id: _id, userId: _uid, createdAt: _c, updatedAt: _u, ...createData } = req.body || {};
         if (!createData.name || !createData.contactEmail) { res.status(400).json({ message: 'Client name and email are required' }); return; }
         const client = await prisma.client.create({ data: { ...createData, userId: req.userId! } });
+        emitWebhook(req.userId, 'client.created', { id: client.id, name: client.name, contactEmail: client.contactEmail, gstin: client.gstin ?? null, createdAt: client.createdAt });
         res.status(201).json(client);
     } catch (err: any) {
         res.status(500).json({ message: err.message });

@@ -937,4 +937,20 @@ export const gstApi = {
         apiCall<any>('/gst/e-invoice/generate', { method: 'POST', body: JSON.stringify({ invoiceId: Number(invoiceId) }) }),
 };
 
+// ─── Developer access (API keys and webhooks) ──────────────
+export interface ApiKeyRow { id: number; name: string; prefix: string; lastUsedAt: string | null; createdAt: string }
+export interface WebhookRow { id: number; url: string; events: string[]; active: boolean; lastStatus: number | null; lastError: string | null; lastDeliveredAt: string | null; createdAt: string }
+
+export const developerApi = {
+    listKeys: () => apiCall<ApiKeyRow[]>('/developer/api-keys'),
+    createKey: (name: string) => apiCall<ApiKeyRow & { key: string }>('/developer/api-keys', { method: 'POST', body: JSON.stringify({ name }) }),
+    revokeKey: (id: number) => apiCall<any>(`/developer/api-keys/${id}`, { method: 'DELETE' }),
+    events: () => apiCall<string[]>('/developer/webhooks/events'),
+    listWebhooks: () => apiCall<WebhookRow[]>('/developer/webhooks'),
+    createWebhook: (url: string, events: string[]) => apiCall<WebhookRow & { secret: string }>('/developer/webhooks', { method: 'POST', body: JSON.stringify({ url, events }) }),
+    updateWebhook: (id: number, data: Partial<Pick<WebhookRow, 'url' | 'events' | 'active'>>) => apiCall<any>(`/developer/webhooks/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    deleteWebhook: (id: number) => apiCall<any>(`/developer/webhooks/${id}`, { method: 'DELETE' }),
+    testWebhook: (id: number) => apiCall<{ delivered: boolean; status: number | null; error?: string }>(`/developer/webhooks/${id}/test`, { method: 'POST' }),
+};
+
 export default backend;

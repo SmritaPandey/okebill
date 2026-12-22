@@ -1,6 +1,7 @@
 import prisma from '../lib/prisma';
+import { emitWebhook } from './webhooks';
 import { nextDocNumber } from '../lib/numbering';
-import { computeInvoiceTotals } from '../routes/invoices';
+import { computeInvoiceTotals, webhookInvoice } from '../routes/invoices';
 
 /** Moves a date forward by one billing period. */
 export function advanceDate(d: Date, frequency: string): Date {
@@ -44,7 +45,7 @@ export async function generateFromTemplate(templateId: number, now = new Date(),
     for (let attempt = 0; attempt < 3; attempt++) {
         try {
             const invoiceNumber = await nextDocNumber('invoice', t.userId, 'INV');
-            return await prisma.invoice.create({
+            const created = await prisma.invoice.create({
                 data: {
                     userId: t.userId,
                     clientId: t.clientId,
@@ -59,7 +60,10 @@ export async function generateFromTemplate(templateId: number, now = new Date(),
                     notes: t.notes || `Recurring ${t.frequency} invoice`,
                     status: 'pending',
                 },
+                include: { client: true },
             });
+            emitWebhook(t.userId, 'invoice.created', webhookInvoice(created));
+            return created;
         } catch (err: any) {
             if (err.code !== 'P2002') throw err; // number taken in parallel: try the next one
         }

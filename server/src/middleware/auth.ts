@@ -1,6 +1,39 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
+import prisma from '../lib/prisma';
 import { ensureTenantForUser } from '../lib/tenant';
+
+/** Parts of the API that an API key may use. Everything else needs a signed-in person. */
+const API_KEY_PATHS = ['/clients', '/invoices', '/payments', '/proposals', '/products', '/customers',
+    '/credit-notes', '/recurring-invoices', '/expenses', '/dashboard', '/analytics', '/suppliers', '/purchases'];
+
+async function authenticateApiKey(token: string, req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+        const base = req.baseUrl || '';
+        if (!API_KEY_PATHS.some((p) => base === p || base.startsWith(p + '/'))) {
+            res.status(403).json({ message: 'API keys cannot use this part of OkeBill', code: 'API_KEY_FORBIDDEN' });
+            return;
+        }
+        const keyHash = crypto.createHash('sha256').update(token).digest('hex');
+        const key = await prisma.apiKey.findUnique({
+            where: { keyHash },
+            select: { id: true, revokedAt: true, user: { select: { id: true, email: true } } },
+        });
+        if (!key || key.revokedAt || !key.user) {
+            res.status(401).json({ message: 'Invalid API key', code: 'AUTH_INVALID' });
+            return;
+        }
+        req.userId = key.user.id;
+        req.userEmail = key.user.email;
+        req.userRole = 'user'; // an API key never carries admin rights
+        (req as any).viaApiKey = true;
+        prisma.apiKey.update({ where: { id: key.id }, data: { lastUsedAt: new Date() } }).catch(() => undefined);
+        next();
+    } catch {
+        res.status(401).json({ message: 'Authentication failed', code: 'AUTH_UNKNOWN' });
+    }
+}
 
 /**
  * JWT signing secret. In production a missing JWT_SECRET would let anyone forge
@@ -33,6 +66,11 @@ export function authMiddleware(req: AuthRequest, res: Response, next: NextFuncti
     const token = authHeader.split(' ')[1];
     if (!token || token === 'null' || token === 'undefined') {
         res.status(401).json({ message: 'Invalid authentication token', code: 'AUTH_INVALID' });
+        return;
+    }
+
+    if (token.startsWith('okb_')) {
+        void authenticateApiKey(token, req, res, next);
         return;
     }
 

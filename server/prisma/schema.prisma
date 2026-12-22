@@ -60,6 +60,8 @@ model User {
   otpVerifications OtpVerification[]
   expenses         Expense[]
   creditNotes      CreditNote[]
+  apiKeys          ApiKey[]
+  webhooks         Webhook[]
 
   @@map("users")
 }
@@ -746,4 +748,40 @@ model CreditNote {
 
   @@unique([userId, creditNoteNumber])
   @@map("credit_notes")
+}
+
+
+// ─── Developer access ─────────────────────────────────────
+// API keys are stored as a SHA-256 hash; the full key is shown once.
+model ApiKey {
+  id          Int       @id @default(autoincrement())
+  userId      Int       @map("user_id")
+  name        String
+  prefix      String    // first characters, shown so the key can be recognised
+  keyHash     String    @unique @map("key_hash")
+  lastUsedAt  DateTime? @map("last_used_at")
+  revokedAt   DateTime? @map("revoked_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("api_keys")
+}
+
+model Webhook {
+  id              Int       @id @default(autoincrement())
+  userId          Int       @map("user_id")
+  url             String
+  events          Json      @default("[]")
+  secret          String
+  active          Boolean   @default(true)
+  lastStatus      Int?      @map("last_status")
+  lastError       String?   @map("last_error")
+  lastDeliveredAt DateTime? @map("last_delivered_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("webhooks")
 }

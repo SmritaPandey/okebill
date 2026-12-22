@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { emitWebhook } from '../services/webhooks';
 import { nextDocNumber } from '../lib/numbering';
 import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
@@ -63,6 +64,7 @@ router.post('/public/:token/accept', publicLimiter, async (req, res) => {
         await prisma.notification.create({
             data: { userId: proposal.userId, title: 'Proposal signed', message: `${name} signed "${proposal.title}"`, type: 'proposal' } as any,
         }).catch(() => undefined);
+        emitWebhook(proposal.userId, 'proposal.accepted', { id: updated.id, title: updated.title, clientId: updated.clientId, clientName: updated.client?.name ?? null, signerName: name, signedAt: updated.signedAt });
         res.json(publicView(updated));
     } catch (err: any) { res.status(500).json({ message: err.message }); }
 });

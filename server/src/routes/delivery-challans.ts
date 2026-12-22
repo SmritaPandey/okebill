@@ -139,10 +139,12 @@ router.patch('/:id/status', async (req: AuthRequest, res) => {
             return;
         }
 
-        const challan = await prisma.deliveryChallan.update({
-            where: { id: Number(req.params.id) },
+        const r = await prisma.deliveryChallan.updateMany({
+            where: { id: Number(req.params.id), userId: req.userId },
             data: { status },
         });
+        if (r.count === 0) { res.status(404).json({ message: 'Delivery challan not found' }); return; }
+        const challan = await prisma.deliveryChallan.findUnique({ where: { id: Number(req.params.id) } });
         res.json(challan);
     } catch (err: any) {
         res.status(500).json({ message: err.message });

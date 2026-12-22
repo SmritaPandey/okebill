@@ -34,6 +34,7 @@ import barcodeRoutes from './routes/barcodes';
 import expenseRoutes from './routes/expenses';
 import creditNoteRoutes from './routes/credit-notes';
 import recurringInvoiceRoutes from './routes/recurring-invoices';
+import developerRoutes from './routes/developer';
 import { startRecurringScheduler } from './services/recurring';
 
 const app = express();
@@ -118,6 +119,7 @@ app.use('/barcodes', barcodeRoutes);
 app.use('/expenses', expenseRoutes);
 app.use('/credit-notes', creditNoteRoutes);
 app.use('/recurring-invoices', recurringInvoiceRoutes);
+app.use('/developer', developerRoutes);
 
 // ─── 404 Handler ────────────────────────────────────────────
 app.use((_req, res) => {
