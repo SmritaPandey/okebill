@@ -605,7 +605,7 @@ router.get('/aging', authMiddleware, async (req: AuthRequest, res) => {
     try {
         const now = new Date();
         const unpaidInvoices = await prisma.invoice.findMany({
-            where: { userId: req.userId, status: { in: ['sent', 'pending', 'overdue'] } },
+            where: { userId: req.userId, status: { in: ['sent', 'pending', 'overdue', 'partially_paid'] } },
             include: { client: true },
             orderBy: { dueDate: 'asc' },
         });
@@ -652,10 +652,16 @@ router.get('/cashflow', authMiddleware, async (req: AuthRequest, res) => {
         const future60 = new Date(now.getTime() + 60 * 86400000);
         const future90 = new Date(now.getTime() + 90 * 86400000);
 
-        const unpaid = await prisma.invoice.findMany({
-            where: { userId: req.userId, status: { in: ['sent', 'pending'] } },
-            select: { total: true, dueDate: true },
+        // Money still to come in: every issued invoice that isn't fully paid,
+        // less what has already been received against it. Overdue invoices
+        // are counted in the first 30 days.
+        const open = await prisma.invoice.findMany({
+            where: { userId: req.userId, status: { in: ['sent', 'pending', 'overdue', 'partially_paid'] } },
+            select: { total: true, dueDate: true, payments: { select: { amount: true } } },
         });
+        const unpaid = open
+            .map(i => ({ dueDate: i.dueDate, total: Math.max(0, Number(i.total) - i.payments.reduce((s, p) => s + Number(p.amount), 0)) }))
+            .filter(i => i.total > 0);
 
         const next30 = unpaid.filter(i => i.dueDate <= future30).reduce((s, i) => s + Number(i.total), 0);
         const next60 = unpaid.filter(i => i.dueDate > future30 && i.dueDate <= future60).reduce((s, i) => s + Number(i.total), 0);
@@ -665,8 +671,8 @@ router.get('/cashflow', authMiddleware, async (req: AuthRequest, res) => {
         // Historical monthly revenue (last 12 months)
         const yearAgo = new Date(now.getFullYear() - 1, now.getMonth(), 1);
         const payments = await prisma.payment.findMany({
-            where: { userId: req.userId, createdAt: { gte: yearAgo } },
-            select: { amount: true, createdAt: true },
+            where: { userId: req.userId, paymentDate: { gte: yearAgo } },
+            select: { amount: true, paymentDate: true },
         });
 
         const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -674,7 +680,7 @@ router.get('/cashflow', authMiddleware, async (req: AuthRequest, res) => {
         for (let i = 11; i >= 0; i--) {
             const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
             const monthPayments = payments.filter(p => {
-                const pd = new Date(p.createdAt);
+                const pd = new Date(p.paymentDate);
                 return pd.getMonth() === d.getMonth() && pd.getFullYear() === d.getFullYear();
             });
             monthlyRevenue.push({
@@ -687,6 +693,72 @@ router.get('/cashflow', authMiddleware, async (req: AuthRequest, res) => {
         res.json({
             projection: { next30, next60, next90, beyond, total: next30 + next60 + next90 + beyond },
             monthlyRevenue,
+        });
+    } catch (err: any) { res.status(500).json({ message: err.message }); }
+});
+
+// ═══════════════════════════════════════════════════════════
+// REVENUE METRICS — MRR, ARR and customer churn
+// ═══════════════════════════════════════════════════════════
+// MRR is the monthly value of active recurring invoices (a quarterly ₹3,000
+// plan counts as ₹1,000 a month). Churn is the share of clients billed in the
+// 90 days before the last 90 who have not been billed since.
+export const MONTHS_PER_PERIOD: Record<string, number> = {
+    weekly: 12 / 52, monthly: 1, quarterly: 3, 'half-yearly': 6, half_yearly: 6, yearly: 12, annually: 12,
+};
+
+export function monthlyValue(total: number, frequency: string): number {
+    const months = MONTHS_PER_PERIOD[frequency] ?? 1;
+    return total / months;
+}
+
+export function churnRate(previousClients: Set<number>, recentClients: Set<number>): { rate: number; lost: number; base: number } {
+    const base = previousClients.size;
+    if (base === 0) return { rate: 0, lost: 0, base: 0 };
+    let lost = 0;
+    for (const id of previousClients) if (!recentClients.has(id)) lost++;
+    return { rate: Math.round((lost / base) * 1000) / 10, lost, base };
+}
+
+router.get('/revenue-metrics', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+        const now = new Date();
+        const day = 86400000;
+        const recentStart = new Date(now.getTime() - 90 * day);
+        const previousStart = new Date(now.getTime() - 180 * day);
+        const issued = ['sent', 'pending', 'paid', 'partially_paid', 'overdue'];
+
+        const [templates, recent, previous, lastMonthPayments] = await Promise.all([
+            prisma.recurringInvoice.findMany({
+                where: { userId: req.userId, active: true, OR: [{ endDate: null }, { endDate: { gte: now } }] },
+                select: { total: true, frequency: true, clientId: true },
+            }),
+            prisma.invoice.findMany({
+                where: { userId: req.userId, status: { in: issued }, issueDate: { gte: recentStart, lte: now } },
+                select: { clientId: true },
+            }),
+            prisma.invoice.findMany({
+                where: { userId: req.userId, status: { in: issued }, issueDate: { gte: previousStart, lt: recentStart } },
+                select: { clientId: true },
+            }),
+            prisma.payment.aggregate({
+                where: { userId: req.userId, paymentDate: { gte: new Date(now.getTime() - 30 * day), lte: now } },
+                _sum: { amount: true },
+            }),
+        ]);
+
+        const mrr = Math.round(templates.reduce((s, t) => s + monthlyValue(Number(t.total), t.frequency), 0) * 100) / 100;
+        const churn = churnRate(new Set(previous.map(i => i.clientId)), new Set(recent.map(i => i.clientId)));
+
+        res.json({
+            mrr,
+            arr: Math.round(mrr * 12 * 100) / 100,
+            recurringClients: new Set(templates.map(t => t.clientId)).size,
+            recurringPlans: templates.length,
+            churnRate: churn.rate,
+            churnedClients: churn.lost,
+            churnBaseClients: churn.base,
+            collectedLast30Days: Number(lastMonthPayments._sum.amount || 0),
         });
     } catch (err: any) { res.status(500).json({ message: err.message }); }
 });

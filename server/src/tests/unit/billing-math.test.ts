@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { computeInvoiceTotals } from '../../routes/invoices';
 import { advanceDate } from '../../services/recurring';
+import { monthlyValue, churnRate } from '../../routes/dashboard';
 
 describe('computeInvoiceTotals', () => {
     it('applies the invoice GST rate to the line items', () => {
@@ -25,5 +26,19 @@ describe('advanceDate', () => {
         expect(advanceDate(d, 'quarterly').toISOString().slice(0, 10)).toBe('2026-04-15');
         expect(advanceDate(d, 'yearly').toISOString().slice(0, 10)).toBe('2027-01-15');
         expect(advanceDate(d, 'weekly').toISOString().slice(0, 10)).toBe('2026-01-22');
+    });
+});
+
+
+describe('revenue metrics', () => {
+    it('turns each plan into a monthly amount', () => {
+        expect(monthlyValue(3000, 'quarterly')).toBe(1000);
+        expect(monthlyValue(12000, 'yearly')).toBe(1000);
+        expect(monthlyValue(500, 'monthly')).toBe(500);
+        expect(Math.round(monthlyValue(100, 'weekly') * 100) / 100).toBe(433.33);
+    });
+    it('counts clients who stopped being billed', () => {
+        expect(churnRate(new Set([1, 2, 3, 4]), new Set([1, 2, 5]))).toEqual({ rate: 50, lost: 2, base: 4 });
+        expect(churnRate(new Set(), new Set([1]))).toEqual({ rate: 0, lost: 0, base: 0 });
     });
 });

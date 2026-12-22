@@ -67,7 +67,9 @@ const AnalyticsPage = () => {
                 {formatCurrency(stats?.mrr || 0)}
               </div>
               <p className="text-xs text-emerald-100 mt-1">
-                From {stats?.activeContracts || 0} active contracts
+                {stats?.recurringPlans
+                  ? `${stats.recurringPlans} recurring plan${stats.recurringPlans === 1 ? '' : 's'} with ${stats.recurringClients} client${stats.recurringClients === 1 ? '' : 's'} · ${formatCurrency(stats.arr || 0)} a year`
+                  : 'Set up a recurring invoice to start tracking MRR'}
               </p>
             </CardContent>
           </Card>
@@ -89,7 +91,9 @@ const AnalyticsPage = () => {
                 {stats?.churnRate || 0}%
               </div>
               <p className="text-xs text-white/80 mt-1">
-                {(stats?.churnRate || 0) > 10 ? 'Needs attention' : 'Healthy retention'}
+                {stats?.churnBaseClients
+                  ? `${stats.churnedClients} of ${stats.churnBaseClients} clients not billed in the last 90 days`
+                  : 'Shows once you have 3 months of invoices'}
               </p>
             </CardContent>
           </Card>
@@ -107,7 +111,7 @@ const AnalyticsPage = () => {
                 {formatCurrency(stats?.cashFlowProjection || 0)}
               </div>
               <p className="text-xs text-emerald-100 mt-1">
-                From {stats?.pendingInvoices || 0} pending invoices
+                Still to collect from {stats?.unpaidInvoices || 0} unpaid invoice{stats?.unpaidInvoices === 1 ? '' : 's'}
               </p>
             </CardContent>
           </Card>

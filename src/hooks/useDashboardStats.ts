@@ -59,6 +59,17 @@ export interface RevenueData {
   revenue: number;
 }
 
+export interface RevenueMetrics {
+  mrr: number;
+  arr: number;
+  recurringClients: number;
+  recurringPlans: number;
+  churnRate: number;
+  churnedClients: number;
+  churnBaseClients: number;
+  collectedLast30Days: number;
+}
+
 export interface StatusData {
   name: string;
   value: number;
@@ -89,6 +100,14 @@ export const useDashboardStats = () => {
   const cashFlowQuery = useQuery({
     queryKey: ['dashboard-cashflow', user?.id],
     queryFn: () => dashboardFetch<CashFlowData>('/dashboard/cashflow'),
+    enabled: !!user,
+    staleTime: 60000,
+  });
+
+  // MRR, ARR and churn, worked out on the server
+  const revenueMetricsQuery = useQuery({
+    queryKey: ['dashboard-revenue-metrics', user?.id],
+    queryFn: () => dashboardFetch<RevenueMetrics>('/dashboard/revenue-metrics'),
     enabled: !!user,
     staleTime: 60000,
   });
@@ -134,16 +153,8 @@ export const useDashboardStats = () => {
   const kpi = kpiQuery.data;
   const monthlyRev = cashFlowQuery.data?.monthlyRevenue || [];
 
-  // Compute MRR from the most recent month's revenue (or average of last 3 months)
-  const recentMonths = monthlyRev.slice(-3);
-  const computedMrr = recentMonths.length > 0
-    ? recentMonths.reduce((sum, m) => sum + m.revenue, 0) / recentMonths.length
-    : kpi?.revenueThisMonth || 0;
-
-  // Estimate churn from client change rate (negative clientsChange = churn)
-  const computedChurn = kpi && kpi.clientsChange < 0
-    ? Math.abs(kpi.clientsChange)
-    : 0;
+  const metrics = revenueMetricsQuery.data;
+  const unpaidCount = (agingQuery.data && Object.values(agingQuery.data.buckets || {}).reduce((n, b: any) => n + (Array.isArray(b) ? b.length : 0), 0)) || 0;
 
   const stats = kpi ? {
     totalClients: kpi.totalClients,
@@ -156,8 +167,14 @@ export const useDashboardStats = () => {
     contractsChange: 0,
     invoicesChange: kpi.invoicesChange,
     revenueChange: kpi.revenueChange,
-    mrr: Math.round(computedMrr),
-    churnRate: Math.round(computedChurn * 10) / 10,
+    mrr: Math.round(metrics?.mrr || 0),
+    arr: Math.round(metrics?.arr || 0),
+    recurringPlans: metrics?.recurringPlans || 0,
+    recurringClients: metrics?.recurringClients || 0,
+    churnRate: metrics?.churnRate || 0,
+    churnedClients: metrics?.churnedClients || 0,
+    churnBaseClients: metrics?.churnBaseClients || 0,
+    unpaidInvoices: unpaidCount,
     cashFlowProjection: cashFlowQuery.data?.projection?.total || 0,
   } : null;
 
@@ -168,6 +185,7 @@ export const useDashboardStats = () => {
     invoiceStatusData: invoiceStatusQuery.data || [],
     proposalStatusData: [],
     isLoading: kpiQuery.isLoading,
+    revenueMetrics: metrics,
     // New
     kpi: kpiQuery.data,
     aging: agingQuery.data,
