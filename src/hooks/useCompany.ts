@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { settingsApi, filesApi } from '@/lib/api-client';
+import { settingsApi } from '@/lib/api-client';
 import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'sonner';
 
@@ -152,18 +152,36 @@ export const useCompany = () => {
     },
   });
 
+  // Logos and signatures are kept with the company settings as small
+  // images, so they show on invoices without a separate file store.
+  const toSmallImage = (file: File, maxSide: number): Promise<string> =>
+    new Promise((resolve, reject) => {
+      if (!/^image\/(png|jpe?g|webp)$/.test(file.type)) { reject(new Error('Use a PNG, JPG or WebP image')); return; }
+      if (file.size > 5 * 1024 * 1024) { reject(new Error('Use an image under 5 MB')); return; }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read the image'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Could not read the image'));
+        img.onload = () => {
+          const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) { reject(new Error('Could not read the image')); return; }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/png'));
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+
   const uploadLogo = async (file: File): Promise<string | null> => {
     if (!user) return null;
     try {
-      const response = await filesApi.upload({
-        fileName: file.name,
-        fileSize: file.size,
-        contentType: file.type,
-        entityType: 'company-logo',
-      });
-      // Upload to the signed URL
-      await fetch(response.uploadUrl, { method: 'PUT', body: file, headers: { 'Content-Type': file.type } });
-      return response.uploadUrl;
+      return await toSmallImage(file, 400);
     } catch (error: any) {
       toast.error(`Failed to upload logo: ${error.message}`);
       return null;
@@ -173,14 +191,7 @@ export const useCompany = () => {
   const uploadSignature = async (file: File): Promise<string | null> => {
     if (!user) return null;
     try {
-      const response = await filesApi.upload({
-        fileName: file.name,
-        fileSize: file.size,
-        contentType: file.type,
-        entityType: 'signature',
-      });
-      await fetch(response.uploadUrl, { method: 'PUT', body: file, headers: { 'Content-Type': file.type } });
-      return response.uploadUrl;
+      return await toSmallImage(file, 600);
     } catch (error: any) {
       toast.error(`Failed to upload signature: ${error.message}`);
       return null;

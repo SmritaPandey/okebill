@@ -35,6 +35,12 @@ router.get('/', async (req: AuthRequest, res) => {
 router.put('/', async (req: AuthRequest, res) => {
     try {
         const { branding, ...general } = req.body;
+        for (const key of ['logoUrl', 'signatureUrl']) {
+            const v = branding?.[key];
+            if (v !== undefined && v !== null && v !== '' && !(typeof v === 'string' && (/^data:image\/(png|jpeg|webp);base64,/.test(v) || /^https:\/\//.test(v)) && v.length <= 1_500_000)) {
+                res.status(400).json({ message: 'Use a PNG, JPG or WebP image under 1 MB' }); return;
+            }
+        }
 
         // Upsert general settings
         if (Object.keys(general).length > 0) {
@@ -60,6 +66,9 @@ router.put('/', async (req: AuthRequest, res) => {
         if (typeof general.companyName === 'string' && general.companyName.trim()) userUpdate.companyName = general.companyName.trim();
         if (branding && typeof branding.gstin === 'string') userUpdate.gstin = branding.gstin.trim().toUpperCase();
         if (branding && typeof branding.pan === 'string') userUpdate.panNumber = branding.pan.trim().toUpperCase();
+        if (branding && typeof branding.bankName === 'string') userUpdate.bankName = branding.bankName.trim();
+        if (branding && typeof branding.bankAccount === 'string') userUpdate.bankAccountNo = branding.bankAccount.trim();
+        if (branding && typeof branding.bankIfsc === 'string') userUpdate.bankIfsc = branding.bankIfsc.trim().toUpperCase();
         if (Object.keys(userUpdate).length > 0) {
             await prisma.user.update({ where: { id: req.userId! }, data: userUpdate });
         }
