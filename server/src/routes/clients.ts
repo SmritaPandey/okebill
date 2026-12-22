@@ -78,6 +78,7 @@ router.post('/', async (req: AuthRequest, res) => {
         }
 
         const { id: _id, userId: _uid, createdAt: _c, updatedAt: _u, ...createData } = req.body || {};
+        if (!createData.name || !createData.contactEmail) { res.status(400).json({ message: 'Client name and email are required' }); return; }
         const client = await prisma.client.create({ data: { ...createData, userId: req.userId! } });
         res.status(201).json(client);
     } catch (err: any) {

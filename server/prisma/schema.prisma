@@ -147,7 +147,7 @@ model Invoice {
   userId          Int       @map("user_id")
   clientId        Int       @map("client_id")
   contractId      Int?      @map("contract_id")
-  invoiceNumber   String    @unique @map("invoice_number")
+  invoiceNumber   String    @map("invoice_number")
   invoiceType     String    @default("tax_invoice") @map("invoice_type") // tax_invoice, proforma, estimate
   status          String    @default("draft")
   items           Json      @default("[]")
@@ -178,6 +178,7 @@ model Invoice {
   contract Contract? @relation(fields: [contractId], references: [id], onDelete: SetNull)
   payments Payment[]
 
+  @@unique([userId, invoiceNumber])
   @@map("invoices")
 }
 
@@ -474,7 +475,7 @@ model DeliveryChallan {
   id              Int       @id @default(autoincrement())
   userId          Int       @map("user_id")
   clientId        Int       @map("client_id")
-  challanNumber   String    @unique @map("challan_number")
+  challanNumber   String    @map("challan_number")
   challanType     String    @default("supply") @map("challan_type") // supply, job_work, sample, exhibition
   status          String    @default("draft") // draft, sent, converted, cancelled
   items           Json      @default("[]")
@@ -499,6 +500,7 @@ model DeliveryChallan {
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
+  @@unique([userId, challanNumber])
   @@map("delivery_challans")
 }
 
@@ -581,7 +583,7 @@ model Attendance {
 model StockTransfer {
   id              Int       @id @default(autoincrement())
   userId          Int       @map("user_id")
-  transferNumber  String    @unique @map("transfer_number")
+  transferNumber  String    @map("transfer_number")
   fromOutletId    Int       @map("from_outlet_id")
   toOutletId      Int       @map("to_outlet_id")
   fromOutletName  String    @map("from_outlet_name")
@@ -600,6 +602,7 @@ model StockTransfer {
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
+  @@unique([userId, transferNumber])
   @@map("stock_transfers")
 }
 

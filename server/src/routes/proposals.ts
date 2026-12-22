@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { nextDocNumber } from '../lib/numbering';
 import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
@@ -199,8 +200,7 @@ router.post('/:id/convert-to-invoice', async (req: AuthRequest, res) => {
         });
 
         // Auto-generate invoice number
-        const count = await prisma.invoice.count({ where: { userId: req.userId } });
-        const invoiceNumber = `INV-${String(count + 1).padStart(5, '0')}`;
+        const invoiceNumber = await nextDocNumber('invoice', req.userId!, 'INV');
 
         // Parse proposal items
         const items = Array.isArray(proposal.items) ? proposal.items : [];

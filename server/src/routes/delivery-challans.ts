@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { nextDocNumber } from '../lib/numbering';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 
 const router = Router();
@@ -44,8 +45,7 @@ router.get('/:id', async (req: AuthRequest, res) => {
 // ─── POST /delivery-challans ────────────────────────────────
 router.post('/', async (req: AuthRequest, res) => {
     try {
-        const count = await prisma.deliveryChallan.count({ where: { userId: req.userId } });
-        const challanNumber = `DC-${String(count + 1).padStart(5, '0')}`;
+        const challanNumber = await nextDocNumber('deliveryChallan', req.userId!, 'DC');
 
         const {
             clientId, challanType, items, subtotal, taxAmount, total,
@@ -162,8 +162,7 @@ router.post('/:id/convert-to-invoice', async (req: AuthRequest, res) => {
         }
 
         // Auto-generate invoice number
-        const count = await prisma.invoice.count({ where: { userId: req.userId } });
-        const invoiceNumber = `INV-${String(count + 1).padStart(5, '0')}`;
+        const invoiceNumber = await nextDocNumber('invoice', req.userId!, 'INV');
 
         // Create invoice from challan data
         const invoice = await prisma.invoice.create({

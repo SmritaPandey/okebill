@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import prisma from '../lib/prisma';
+import { nextDocNumber } from '../lib/numbering';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 
 const router = Router();
@@ -44,8 +45,7 @@ router.get('/:id', async (req: AuthRequest, res) => {
 // ─── POST /stock-transfers ──────────────────────────────────
 router.post('/', async (req: AuthRequest, res) => {
     try {
-        const count = await prisma.stockTransfer.count({ where: { userId: req.userId } });
-        const transferNumber = `ST-${String(count + 1).padStart(5, '0')}`;
+        const transferNumber = await nextDocNumber('stockTransfer', req.userId!, 'ST');
 
         const {
             fromOutletId, toOutletId, fromOutletName, toOutletName,
