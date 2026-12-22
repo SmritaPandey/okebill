@@ -195,7 +195,15 @@ class GspService {
     }
 
     // ─── E-Invoice (IRP) ─────────────────────────────────
+    /** Test IRNs/e-way bills are only ever made outside production. */
+    private mockAllowed(): boolean {
+        return process.env.NODE_ENV !== 'production';
+    }
+
     async generateEInvoice(request: EInvoiceRequest): Promise<EInvoiceResponse> {
+        if (!this.isConfigured() && !this.mockAllowed()) {
+            return { success: false, error: 'E-invoicing and e-way bills are not connected yet. Add your GSP (or NIC) API details on the server to turn them on.', errorCode: 'GSP_NOT_CONFIGURED' };
+        }
         if (!this.isConfigured()) {
             // Dev mode: Generate mock IRN
             const mockIrn = `DEV${Date.now().toString(16).toUpperCase()}${Math.random().toString(36).substring(2, 10).toUpperCase()}`;
@@ -292,7 +300,7 @@ class GspService {
     }
 
     async cancelEInvoice(irn: string, reason: string, remark: string): Promise<{ success: boolean; error?: string }> {
-        if (!this.isConfigured()) return { success: true };
+        if (!this.isConfigured()) return this.mockAllowed() ? { success: true } : { success: false, error: 'E-invoicing and e-way bills are not connected yet. Add your GSP (or NIC) API details on the server to turn them on.' };
 
         const result = await this.makeRequest('/einvoice/type/cancel/json', 'POST', {
             Irn: irn,
@@ -308,6 +316,9 @@ class GspService {
 
     // ─── E-Way Bill (NIC) ────────────────────────────────
     async generateEWayBill(request: EWayBillRequest): Promise<EWayBillResponse> {
+        if (!this.isConfigured() && !this.mockAllowed()) {
+            return { success: false, error: 'E-invoicing and e-way bills are not connected yet. Add your GSP (or NIC) API details on the server to turn them on.' };
+        }
         if (!this.isConfigured()) {
             // Dev mode: Generate mock E-Way Bill
             const ewbNo = `DEV${String(Math.floor(100000000000 + Math.random() * 900000000000))}`;
@@ -384,7 +395,7 @@ class GspService {
     }
 
     async cancelEWayBill(ewbNo: string, reason: number, remark: string): Promise<{ success: boolean; error?: string }> {
-        if (!this.isConfigured()) return { success: true };
+        if (!this.isConfigured()) return this.mockAllowed() ? { success: true } : { success: false, error: 'E-invoicing and e-way bills are not connected yet. Add your GSP (or NIC) API details on the server to turn them on.' };
 
         const result = await this.makeRequest('/ewayapi/cancel', 'POST', {
             ewbNo,
@@ -399,7 +410,7 @@ class GspService {
     }
 
     async updateEWayBillVehicle(ewbNo: string, vehicleNo: string, transportMode: number, reason: number = 1): Promise<{ success: boolean; error?: string }> {
-        if (!this.isConfigured()) return { success: true };
+        if (!this.isConfigured()) return this.mockAllowed() ? { success: true } : { success: false, error: 'E-invoicing and e-way bills are not connected yet. Add your GSP (or NIC) API details on the server to turn them on.' };
 
         const result = await this.makeRequest('/ewayapi/vehewb', 'POST', {
             ewbNo,

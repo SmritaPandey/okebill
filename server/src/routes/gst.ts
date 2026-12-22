@@ -450,6 +450,75 @@ router.get('/gstr1/export', authMiddleware, async (req: AuthRequest, res) => {
     }
 });
 
+// GET /gst/gstr3b/export?month=03&year=2026
+// Summary for filing GSTR-3B: outward supplies (3.1a), credit/debit notes and
+// input tax credit from purchases (4A). Tax is split into IGST for
+// inter-state supplies and CGST + SGST (half each) for intra-state supplies.
+router.get('/gstr3b/export', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+        const m = Number(String(req.query.month || ''));
+        const y = Number(String(req.query.year || ''));
+        if (!m || !y || m < 1 || m > 12) { res.status(400).json({ message: 'month and year are required' }); return; }
+        const startDate = new Date(y, m - 1, 1);
+        const endDate = new Date(y, m, 0, 23, 59, 59);
+        const round = (n: number) => Math.round(n * 100) / 100;
+        const split = (rows: { taxAmount: any; supplyType: string | null }[]) => {
+            let igst = 0, cgst = 0, sgst = 0;
+            for (const r of rows) {
+                const t = Number(r.taxAmount) || 0;
+                if (r.supplyType === 'inter') igst += t; else { cgst += t / 2; sgst += t / 2; }
+            }
+            return { igst: round(igst), cgst: round(cgst), sgst: round(sgst) };
+        };
+
+        const [invoices, purchases, notes, user] = await Promise.all([
+            prisma.invoice.findMany({
+                where: { userId: req.userId, invoiceType: 'tax_invoice', issueDate: { gte: startDate, lte: endDate }, status: { in: ['sent', 'pending', 'paid', 'partially_paid', 'overdue'] } },
+                select: { subtotal: true, taxAmount: true, supplyType: true },
+            }),
+            prisma.purchaseInvoice.findMany({
+                where: { userId: req.userId, invoiceDate: { gte: startDate, lte: endDate }, status: { in: ['received', 'paid'] } },
+                select: { subtotal: true, taxAmount: true, supplyType: true, purchaseType: true },
+            }),
+            prisma.creditNote.findMany({
+                where: { userId: req.userId, issueDate: { gte: startDate, lte: endDate }, status: { in: ['issued', 'applied'] } },
+                select: { subtotal: true, taxAmount: true, type: true },
+            }),
+            prisma.user.findUnique({ where: { id: req.userId }, select: { gstin: true } }),
+        ]);
+
+        const outward = split(invoices);
+        const outwardTaxable = round(invoices.reduce((s, i) => s + Number(i.subtotal), 0));
+        const creditNotes = notes.filter((n) => n.type !== 'debit');
+        const debitNotes = notes.filter((n) => n.type === 'debit');
+        const cnTax = round(creditNotes.reduce((s, n) => s + Number(n.taxAmount), 0));
+        const dnTax = round(debitNotes.reduce((s, n) => s + Number(n.taxAmount), 0));
+        const buys = purchases.filter((p) => p.purchaseType !== 'purchase_return');
+        const returns = purchases.filter((p) => p.purchaseType === 'purchase_return');
+        const itc = split(buys);
+        const itcReversed = split(returns);
+        const outputTax = round(outward.igst + outward.cgst + outward.sgst - cnTax + dnTax);
+        const inputTax = round(itc.igst + itc.cgst + itc.sgst - (itcReversed.igst + itcReversed.cgst + itcReversed.sgst));
+
+        res.json({
+            success: true,
+            data: {
+                gstin: user?.gstin || '',
+                period: `${String(m).padStart(2, '0')}${y}`,
+                '3.1a_outward_taxable_supplies': { taxableValue: outwardTaxable, ...outward, invoiceCount: invoices.length },
+                creditNotes: { count: creditNotes.length, tax: cnTax },
+                debitNotes: { count: debitNotes.length, tax: dnTax },
+                '4A_itc_available': { ...itc, purchaseCount: buys.length },
+                '4B_itc_reversed': { ...itcReversed, returnCount: returns.length },
+                netTaxPayable: round(Math.max(0, outputTax - inputTax)),
+                note: 'Check these figures before filing GSTR-3B on the GST portal. OkeBill prepares the summary; filing is done by you or your CA.',
+            },
+        });
+    } catch (err: any) {
+        res.status(500).json({ success: false, error: err.message });
+    }
+});
+
 // GET /gst/status — Check GSP configuration status
 router.get('/status', authMiddleware, async (_req: AuthRequest, res) => {
     const providerNames: Record<string, string> = {
@@ -457,7 +526,7 @@ router.get('/status', authMiddleware, async (_req: AuthRequest, res) => {
         nic_sandbox: 'NIC Sandbox (Direct)',
         adaequare: 'Adaequare GSP',
         cleartax: 'ClearTax GSP',
-        none: 'Dev Mode (Mock)',
+        none: process.env.NODE_ENV === 'production' ? 'Not connected' : 'Test mode (sample numbers)',
     };
     res.json({
         gspConfigured: gspService.isConfigured(),
